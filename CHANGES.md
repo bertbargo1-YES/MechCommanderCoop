@@ -110,7 +110,7 @@ Bugs that have an impact on how the game *plays* may remain in the game, and are
 - A launcher can premake a match: the host's command line (`-host`) can name the mission, each team's resource points
   and tech base, and who is on which team (`-matchmap`, `-team1rp`, `-team2rp`, `-team1tech`, `-team2tech`, `-slot`).
   Once everyone has joined, the game goes straight from "Waiting for Players" to the mech bay, without the ready room or
-  the map selector. See the [README](README.md#premade-matches).
+  the map selector. See the [README](README-MechCommanderRedux.md#premade-matches).
 
 ### Cooperative Campaign
 
@@ -185,7 +185,7 @@ starts it with `-coop-campaign` and the others join the host.
 ### Files and Saves
 
 - The game reads its data from your MechCommander Gold folder and never writes to it. See the
-  [README](README.md#running-the-game) for how the folder is found.
+  [README](README-MechCommanderRedux.md#running-the-game) for how the folder is found.
 - Started from somewhere else, the game finds the folder itself: on a Mac beside the app, in the Applications folders
   (including inside a Wineskin, Porting Kit or Kegworks app) and in CrossOver's bottles. If it finds more than one
   copy, or none, it asks, and it remembers the answer. Hold Option as the Mac app opens to choose again.
