@@ -97,10 +97,12 @@ public:
     /// <summary>Appends packed chunks to list <paramref name="which"/>.</summary>
     /// <returns>The list's chunk count.</returns>
     int32_t AddWeaponFireChunks(int32_t which, std::span<const uint32_t> packedChunks);
+    int32_t AddCampaignWeaponFireChunks(int32_t which, std::span<const uint64_t> packedChunks);
     /// <summary>Copies the packed chunks of list <paramref name="which"/> out, as many as
     /// <paramref name="packedChunks"/> holds (the list keeps them).</summary>
     /// <returns>How many were copied.</returns>
     int32_t GrabWeaponFireChunks(int32_t which, std::span<uint32_t> packedChunks);
+    int32_t GrabCampaignWeaponFireChunks(int32_t which, std::span<uint64_t> packedChunks);
     /// <summary>Rolls the shot at <paramref name="target"/> and fires (recording a chunk in multiplayer).</summary>
     void FireWeapon(std::shared_ptr<MCGameObject> target);
     /// <summary>Launches the weapon's shot (bullet, laser, missiles) at a target or a point, with its result.</summary>
@@ -172,5 +174,5 @@ public:
     /// <summary>The turret's index in the multiplayer turret roster, or -1.</summary>
     int32_t NetRosterIndex = -1;
     /// <summary>The packed weapon fire chunks of each list (to send, received).</summary>
-    std::array<std::vector<uint32_t>, NumChunkLists> WeaponFireChunks;
+    std::array<std::vector<uint64_t>, NumChunkLists> WeaponFireChunks;
 };

@@ -732,6 +732,24 @@ auto MCLogistics::PrepareScenario(std::string_view scenarioName, std::string_vie
                        " Could not write Warrior Number Block ");
                 std::shared_ptr<MCLogVehicle> vehicle;
                 ForceVehicleList->GetVehicleInfo(deploy.Vehicle + (raven ? 0 : numRavenVehicles), vehicle);
+
+                // A vehicle with a campaign pilot is crewed by that pilot, as a mech is (the salvaged mechs' pilots
+                // went to the head of the assigned list, so the indexes are past them).
+                if (vehicle->PilotIndex >= 0 && CampaignVehiclesNeedPilots() && vehicle->RequiresCampaignPilot())
+                {
+                    const int32_t id = AssignedWarriorList->GetID(vehicle->PilotIndex + (raven ? 0 : numRavenMechs));
+                    AssignedWarriorList->GetWarriorProfile(static_cast<uint32_t>(id), copy.Text);
+                    Assert(out.WriteIdString("Profile", copy.Text) > 0, 0,
+                           " Could not write Warrior Profile in Warrior Number Block ");
+                    AssignedWarriorList->GetWarriorBrain(static_cast<uint32_t>(id), copy.Text);
+                    check(out.WriteIdString("Brain", copy.Text) > 0,
+                          " Could not write Warrior Brain in Warrior Number Block ");
+                    std::shared_ptr<MCLogWarrior> pilot;
+                    AssignedWarriorList->GetWarriorInfo(vehicle->PilotIndex, pilot);
+                    out.WriteIdBoolean("NotMineYet", pilot != nullptr && pilot->NotMineYet);
+                    continue;
+                }
+
                 Assert(out.WriteIdString("Profile", vehicle->Crew) > 0, 0,
                        " Could not write Warrior Profile in Warrior Number Block ");
                 MCFitIniFile crewFile;

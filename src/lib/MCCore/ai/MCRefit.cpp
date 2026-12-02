@@ -3,6 +3,7 @@
 #include "object/MCMasterComponent.h"
 #include "object/MCBattleMech.h"
 #include "object/MCBattleMechType.h"
+#include "object/MCGroundVehicle.h"
 #include "object/MCMechGameSystem.h"
 #include "object/MCMover.h"
 #include "object/MCMoverGameSystem.h"
@@ -14,7 +15,9 @@ namespace
     /// <summary>The arms (locations 4 and 5) aren't repaired once destroyed.</summary>
     bool SkipLocation(MCMover& mover, int32_t location)
     {
-        return (location == 4 || location == 5) && mover.BodyAt(location).DamageState == 2;
+        // A vehicle has no arms: its location 4 is the turret, which a refit repairs like the rest.
+        return mover.ObjectClass == MCObjectClass::BattleMech && (location == 4 || location == 5) &&
+               mover.BodyAt(location).DamageState == 2;
     }
 
     /// <summary>Whether a location's internal structure or armor is below its maximum.</summary>
@@ -25,6 +28,66 @@ namespace
                     static_cast<float>(mover.BodyAt(location).MaxInternalStructure)) ||
                mover.Armor[location].CurArmor < static_cast<float>(mover.Armor[location].MaxArmor);
     }
+}
+
+auto RefitBaySuits(const MCMover& unit, int32_t mechBay) -> bool
+{
+    if (unit.ObjectClass == MCObjectClass::BattleMech)
+    {
+        return mechBay != 0;
+    }
+
+    if (unit.ObjectClass != MCObjectClass::GroundVehicle)
+    {
+        return false;
+    }
+
+    // A company vehicle is repaired at a mech bay as a mech is, and at a vehicle bay; another vehicle at a vehicle bay.
+    return mechBay == 0 || static_cast<const MCGroundVehicle&>(unit).IsCompanyVehicle();
+}
+
+auto RefitWorkLeft(MCMover& mover, bool ammoOnly) -> bool
+{
+    if (!ammoOnly)
+    {
+        for (int32_t location = 0; location < mover.NumArmorLocations(); location++)
+        {
+            if (!SkipLocation(mover, location) && LocationNeedsRepair(mover, location))
+            {
+                return true;
+            }
+        }
+    }
+
+    for (int32_t i = 0; i < mover.NumAmmoTypes(); i++)
+    {
+        if (mover.AmmoTypeTotal[i].CurAmount < mover.AmmoTypeTotal[i].StartAmount)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+auto ApplyRefitChunk(MCMover& mover, int32_t cause, float damage) -> void
+{
+    float pointsUsed = 0.0f;
+
+    if (cause == RefitFinishCause)
+    {
+        const bool ammoOnly = damage == RefitFinishAmmoOnly;
+        constexpr int32_t maxRounds = 1000;
+
+        for (int32_t round = 0; round < maxRounds && RefitWorkLeft(mover, ammoOnly); ++round)
+        {
+            DoRefit(mover, 1000.0f, pointsUsed, ammoOnly ? 1 : 0);
+        }
+
+        return;
+    }
+
+    DoRefit(mover, damage, pointsUsed, cause == AmmoTruckBurnCause ? 1 : 0);
 }
 
 auto DoRefit(MCMover& mover, float refitPoints, float& pointsUsed, int ammoOnly) -> int32_t

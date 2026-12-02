@@ -265,7 +265,7 @@ enum class MCKeyCommand : int32_t
     TacticalMapZoomOutAlternate = 60,
     /// <summary>Alt+M: the tactical map's map page.</summary>
     MapPage = 61,
-    /// <summary>Alt+S (alt+C in multiplayer): the salvage (chat) page.</summary>
+    /// <summary>Alt+S (alt+C in standard multiplayer): the salvage page.</summary>
     SalvagePage = 62,
     /// <summary>Alt+D: the info page.</summary>
     InfoPage = 63,
@@ -289,10 +289,12 @@ enum class MCKeyCommand : int32_t
     SelectVisible = 75,
     /// <summary>Enter (multiplayer): the chat line.</summary>
     Chat = 76,
+    /// <summary>Q (port addition): held, the selected movers show their short, medium and long attack range as rings.</summary>
+    ShowRanges = 77,
 };
 
 /// <summary>How many key binding slots there are.</summary>
-inline constexpr size_t NumKeyCommands = 77;
+inline constexpr size_t NumKeyCommands = 78;
 
 /// <summary>The modifier bits of a key binding: the key code is in bits 0-15.</summary>
 inline constexpr uint32_t KeyShift = 0x10000;

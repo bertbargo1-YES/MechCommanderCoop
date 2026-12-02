@@ -18,6 +18,7 @@
 #include "logistics/MCLogButton.h"
 #include "logistics/MCLogChatWindow.h"
 #include "logistics/MCLogMenus.h"
+#include "main/MCCoopDiagnostics.h"
 #include "logistics/MCLogScrollTextObject.h"
 #include "logistics/MCLogTextObject.h"
 #include "logistics/MCMainMenu.h"
@@ -177,6 +178,7 @@ auto MCLogistics::Start() -> void
     ResourcePoints = -9999;
     PlayerLights = nullptr;
     HammerDown = false;
+
     WindowTitle = AppName + " -- Logistics";
 
     // Port: SetWindowTextA -> the SDL window's title.
@@ -638,6 +640,121 @@ auto MCLogistics::ShowLogScreen(bool show, bool redraw) const -> void
     CurrentScreen()->ShowGuiWindow(show);
 }
 
+auto MCLogistics::HostsCooperativeSession() -> bool
+{
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    return multiplayer != nullptr && multiplayer->CooperativeCampaign && multiplayer->IsHost && LaunchedFromLobby != 0;
+}
+
+auto MCLogistics::InCooperativeSession() -> bool
+{
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    return multiplayer != nullptr && multiplayer->CooperativeCampaign && LaunchedFromLobby != 0;
+}
+
+namespace
+{
+    /// <summary>
+    /// Diagnostic (co-op): a change of logistics screen. Both players had trouble getting from the Mech Bay to the
+    /// briefing screen (session of 2026-11-15/16) and the logs held only the six times the main menu opened there;
+    /// with this line and <see cref="MCLogistics::LogTabClick"/> a log tells a click that did nothing from one that
+    /// went somewhere else.
+    /// </summary>
+    void LogCoopScreenChange(int32_t fromState, int32_t toState, bool animate)
+    {
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+
+        if (multiplayer == nullptr || !multiplayer->CooperativeCampaign)
+        {
+            return;
+        }
+
+        LogCooperativeCampaignDiagnostic(std::format("MCLogistics: screen change from={} to={} animate={}",
+                                                     MCLogisticsStateName(fromState), MCLogisticsStateName(toState),
+                                                     animate));
+    }
+}
+
+auto MCLogistics::LogTabClick(int32_t xPos, int32_t yPos) const -> void
+{
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    const int32_t tab = MCLogScreenTabAt(xPos, yPos);
+
+    if (tab < 0 || multiplayer == nullptr || !multiplayer->CooperativeCampaign)
+    {
+        return;
+    }
+
+    static constexpr std::array<std::string_view, 4> tabNames = {"main menu", "briefing", "purchasing", "mech bay"};
+    LogCooperativeCampaignDiagnostic(
+        std::format("MCLogistics: tab click screen={} at=({}, {}) tab={} grabbed={} modal={}",
+                    MCLogisticsStateName(LogisticsState), xPos, yPos, tabNames[static_cast<size_t>(tab)],
+                    GuiSystem().GrabbedObject() != nullptr, GuiSystem().ModalObject() != nullptr));
+}
+
+auto MCLogistics::LogUndeliveredTabClick(int32_t xPos, int32_t yPos, MCGuiObject* target, bool underModal) const
+    -> void
+{
+    const std::shared_ptr<MCLogObject> screen = CurrentScreen();
+
+    if (screen == nullptr || LogisticsState < 2 || LogisticsState > 4 ||
+        MCLogScreenTabAt(xPos - screen->GlobalX(), yPos - screen->GlobalY()) < 0 ||
+        (target == screen.get() && underModal))
+    {
+        return;
+    }
+
+    // The window that took the click, by its class and place: the user's account (2026-11-16) is that the screen
+    // buttons "had no reaction" while the Mech Bay's rows still took clicks, which is what a window lying over the
+    // buttons, or one holding the mouse, would do.
+    const std::string window =
+        target == nullptr ? std::string("none")
+                          : std::format("{} at ({}, {}) {}x{} shown={}", typeid(*target).name(), target->GlobalX(),
+                                        target->GlobalY(), target->Width(), target->Height(), target->ShowWindow);
+    LogCooperativeCampaignDiagnostic(std::format(
+        "MCLogistics: tab click not delivered screen={} at=({}, {}) toScreen={} window=[{}] grabbed={} underModal={}",
+        MCLogisticsStateName(LogisticsState), xPos, yPos, target == screen.get(), window,
+        GuiSystem().GrabbedObject() != nullptr, underModal));
+}
+
+auto MCLogistics::OpenMainMenuFromLogistics() -> void
+{
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    const bool launching = multiplayer != nullptr && multiplayer->PrepareScenarioReceived;
+    const bool ready = multiplayer != nullptr && multiplayer->IsReadyForBattle(multiplayer->CheckInId);
+    const bool unreadyCooldown =
+        multiplayer != nullptr && multiplayer->CampaignUnreadyCooldownActive(multiplayer->CheckInId);
+
+    switch (MCLogMenuClickFor(InCooperativeSession(), multiplayer != nullptr && multiplayer->IsHost, ready, launching,
+                              unreadyCooldown))
+    {
+        case MCLogMenuClick::UnreadyThenOpen:
+            LogCooperativeCampaignDiagnostic(
+                "MCLogistics: guest was ready; took READY back before opening the main menu");
+            multiplayer->SendReadyForBattle(false);
+            [[fallthrough]];
+        case MCLogMenuClick::OpenMainMenu:
+            LogCooperativeCampaignDiagnostic(std::format("MCLogistics: main menu opened over the co-op session role={}",
+                                                         multiplayer->IsHost ? "host" : "guest"));
+            SoundSystem()->PlayInterfaceSample(0x36);
+            SetUpMainScreen(false);
+            return;
+        case MCLogMenuClick::WaitForLaunch:
+            LogCooperativeCampaignDiagnostic("MCLogistics: main menu refused: the host has begun the launch");
+            ShowMenuMessage("The mission is already being prepared: wait for it to start.");
+            return;
+        case MCLogMenuClick::WaitToUnready:
+            LogCooperativeCampaignDiagnostic(
+                "MCLogistics: main menu refused: READY was pressed less than a moment ago");
+            ShowMenuMessage("You pressed READY a moment ago: try the main menu again in a second.");
+            return;
+        case MCLogMenuClick::AskToExit:
+            break;
+    }
+
+    CheckExit();
+}
+
 auto MCLogistics::SetUpMainScreen(bool fromMenu) -> int32_t
 {
     if (CurrentScreen() != nullptr)
@@ -646,6 +763,7 @@ auto MCLogistics::SetUpMainScreen(bool fromMenu) -> int32_t
     }
 
     SetCurrentScreen(MainScreen);
+    LogCoopScreenChange(LogisticsState, 1, false);
 
     if (!fromMenu)
     {
@@ -654,6 +772,13 @@ auto MCLogistics::SetUpMainScreen(bool fromMenu) -> int32_t
 
     LogisticsState = 1;
     ShowLogScreen(true, true);
+
+    // A co-op session stays up behind the menu: the other players keep working in their logistics screens, and
+    // ReturnToGame (or, for the host, a finished save or load) takes this player back to its own.
+    if (InCooperativeSession())
+    {
+        return 0;
+    }
 
     if (MultiPlayer() != nullptr)
     {
@@ -752,6 +877,7 @@ namespace
 
 auto MCLogistics::SetUpPurchaseScreen(bool animate) -> int32_t
 {
+    LogCoopScreenChange(LogisticsState, 2, animate);
     MCBriefingScreen& briefing = *BriefingScreen;
     briefing.StopSmackerMovies();
     GuiSystem().SetCurrentCursor(static_cast<MCCursorType>(0));
@@ -892,9 +1018,11 @@ auto MCLogistics::DrawScreenChrome(MCLogObject& screen, const MCPane& target) ->
 
     if (&screen == BriefingScreen.get() || &screen == PurchaseScreen.get() || &screen == RepairScreen.get())
     {
-        // Button 0 is the main menu in single player, exit in multiplayer; the screen's own button is grayed, the one
-        // under the mouse lit, and the briefing button blinks while the chat is unread.
-        const std::array<size_t, 4> ports = {MultiPlayer() == nullptr ? size_t{0} : size_t{1}, 2, 3, 4};
+        // Button 0 is the main menu in single player and for every player of a co-op session (whose button opens it),
+        // exit for a player of a multiplayer match; the screen's own button is grayed, the one under the mouse lit,
+        // and the briefing button blinks while the chat is unread.
+        const std::array<size_t, 4> ports = {
+            MultiPlayer() == nullptr || InCooperativeSession() ? size_t{0} : size_t{1}, 2, 3, 4};
         const int32_t own = &screen == BriefingScreen.get() ? 1 : (&screen == PurchaseScreen.get() ? 2 : 3);
 
         for (int32_t button = 0; button < 4; button++)
@@ -941,6 +1069,7 @@ auto MCLogistics::DrawScreenChrome(MCLogObject& screen, const MCPane& target) ->
 
 auto MCLogistics::SetUpBriefingScreen(bool animate) -> int32_t
 {
+    LogCoopScreenChange(LogisticsState, 3, animate);
     GuiSystem().SetCurrentCursor(static_cast<MCCursorType>(0));
     const std::shared_ptr<MCLogObject> previous = CurrentScreen();
 
@@ -996,7 +1125,15 @@ auto MCLogistics::SetUpBriefingScreen(bool animate) -> int32_t
             briefing.ChatTimerOn = true;
         }
 
-        briefing.SetUpOperation();
+        // Port: a cooperative campaign opens on the mission briefing; its chat is one click away on the tab above.
+        if (MultiPlayer()->CooperativeCampaign)
+        {
+            briefing.SetUpCooperativeMission();
+        }
+        else
+        {
+            briefing.SetUpOperation();
+        }
     }
 
     // Show the briefing box of the first unit in the deploy pane.
@@ -1052,6 +1189,7 @@ auto MCLogistics::SetUpSessionScreen() -> int32_t
 
 auto MCLogistics::SetUpRepairScreen(bool animate) -> int32_t
 {
+    LogCoopScreenChange(LogisticsState, 4, animate);
     MCBriefingScreen& briefing = *BriefingScreen;
     briefing.StopSmackerMovies();
     GuiSystem().SetCurrentCursor(static_cast<MCCursorType>(0));
@@ -1086,6 +1224,15 @@ auto MCLogistics::SetUpRepairScreen(bool animate) -> int32_t
     LogisticsState = 4;
     repair.DrawBackground();
     DrawScreenButtons();
+
+    if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+    {
+        // In a co-op campaign units reach the reserve while this screen is not showing (an owner change, a move out of
+        // the force, a purchase). The rows' pictures are built when the lists are, so a row added in the meantime would
+        // open without its icon; rebuild them on every entry.
+        MCLogInvScreen::CreateMechInvBlock();
+        MCLogInvScreen::CreateVhclInvBlock();
+    }
 
     switch (CurrentInvTab)
     {

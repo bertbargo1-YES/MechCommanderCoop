@@ -264,6 +264,18 @@ void MCSessionManager::RTProcessApplicationMessage(std::shared_ptr<MCFidpMessage
     }
     else
     {
+        // Port diagnostic: a guaranteed message that reaches a lobby-launched machine (-host / -join) before it has its
+        // player number is let go, and the sender sends it again 1.5 s later, then 3, 4.5 and 6 s after that. The
+        // first, and every tenth, is logged (session of 2026-11-19: a co-op start that took 12 s of its 15).
+        static uint32_t dropped = 0;
+
+        if (dropped++ % 10 == 0)
+        {
+            SDL_Log("MCSessionManager: let go a guaranteed message type=%u from player %u: this machine has no player "
+                    "number yet (%u so far)",
+                    static_cast<uint32_t>(type), msg->FromID, dropped);
+        }
+
         AddMessageToEmptyQueue(std::move(msg));
     }
 }
@@ -299,6 +311,8 @@ void MCSessionManager::RTProcessPlayerNumbers(std::shared_ptr<MCFidpMessage> msg
     }
 
     HasPlayerNumber = true;
+    // Port diagnostic: from here this machine takes guaranteed messages.
+    SDL_Log("MCSessionManager: this machine has player number %d (server player %u)", myNumber, ServerID);
 
     if (!LaunchedFromLobby)
     {
@@ -371,8 +385,21 @@ void MCSessionManager::RTHandleNewGuaranteedMessage(std::shared_ptr<MCFidpMessag
     }
 
     bool stored = false;
+    MCFIVerifyMessage& verify = _VerifyMessages[player.PlayerNumber];
 
-    if (_VerifyMessages[player.PlayerNumber].Count < 0x28)
+    // Port fix: the original took 0x28 guaranteed messages from one sender in a receive pass and let the rest go; the
+    // sender sent each again 1.5 seconds later (its resend delay). A co-op player's ready-up sends the host's whole
+    // force as unit profiles, about ten messages each, so a force of five or more units lost its tail: the guest's log
+    // of 2026-11-16 shows the host's READY (the last message of the burst) arriving 1.5 s late four times and 2.75 s
+    // late once, and never when only one unit went. A full verify is sent now and the next one started, so every message
+    // of the pass is kept (an ordinary verify, which the receiving end reads whatever its count).
+    if (verify.Count >= 0x28)
+    {
+        SendPlainMessage(player.Id, LinkupBytes(verify, verify.WireSize()));
+        verify.Count = 0;
+    }
+
+    if (verify.Count < 0x28)
     {
         AddVerifyEntry(player.PlayerNumber, sendCount);
         stored = player.HandleIncomingMessage(msg, sendCount);
@@ -397,6 +424,14 @@ void MCSessionManager::UpdatePlayerGuaranteedMessages(MCFidpPlayer& player, uint
         if ((player.HasPlayerNumber || msg->Type() == PlayerRemovedType) &&
             player.ResendDelay * msg->TimesSent < (now - msg->SendTime) / TicksPerMs())
         {
+            // Port diagnostic: a second or later repeat (4.5 s or more unanswered) is worth a line; the first is routine.
+            if (msg->TimesSent >= 2)
+            {
+                SDL_Log("MCSessionManager: sending message type=%u to %s again, repeat %d, %u ms after the last try",
+                        static_cast<uint32_t>(msg->Type()), player.Name.c_str(), msg->TimesSent,
+                        static_cast<uint32_t>((now - msg->SendTime) / TicksPerMs()));
+            }
+
             SendPlainMessage(player.Id, msg->Bytes());
             msg->WasResent = true;
             msg->TimesSent++;

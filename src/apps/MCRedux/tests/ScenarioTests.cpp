@@ -268,6 +268,19 @@ TEST_CASE("scenario: difficulty settings scale skills, weapons and salvage")
 }
 
 /// <summary>
+/// Gunnery and weapon damage follow the difficulty in single player and on a cooperative campaign's host (whose hit
+/// results the guests replay); a co-op guest and every machine of a versus game scale nothing.
+/// </summary>
+TEST_CASE("scenario: the difficulty scales combat in single player and on a co-op campaign host only")
+{
+    CHECK(DifficultyScalesCombat(false, false, false));
+    CHECK(DifficultyScalesCombat(true, true, true));
+    CHECK(!DifficultyScalesCombat(true, true, false));
+    CHECK(!DifficultyScalesCombat(true, false, true));
+    CHECK(!DifficultyScalesCombat(true, false, false));
+}
+
+/// <summary>
 /// The scenario clock: a frame is at most a quarter second and 0.05 s when the clock gave none; the first ten turns
 /// are the start-up countdown (ten per turn left), after which the player has control.
 /// </summary>
@@ -378,6 +391,41 @@ TEST_CASE("results: skill-ups spend a rank's worth of points per rank")
     points = 50.0f;
     CHECK_EQ(ApplySkillUps(rank, points, 7.0f), 0);
     CHECK_EQ(points, 50.0f);
+}
+
+/// <summary>
+/// A mission can list a pilot's callsign twice: the company's pilot in its unit and an authored pilot in none. The
+/// host's results for the callsign go to the one in a unit, which is the one the results screen shows (seen in a
+/// test session: they went to the first, and a guest's screen kept its own figures for HUNTER).
+/// </summary>
+TEST_CASE("results: the host's results for a callsign go to the pilot that is in a unit")
+{
+    // The authored pilot comes first in the scenario, the deployed one later.
+    const std::array authoredFirst = {false, true};
+    CHECK_EQ(MCCampaignResultsPilot(authoredFirst), 1);
+
+    // The deployed one first, or the only one.
+    const std::array deployedFirst = {true, false};
+    CHECK_EQ(MCCampaignResultsPilot(deployedFirst), 0);
+    const std::array onlyDeployed = {true};
+    CHECK_EQ(MCCampaignResultsPilot(onlyDeployed), 0);
+
+    // None in a unit (its mech was destroyed and removed): the first, as before.
+    const std::array noneInUnit = {false, false};
+    CHECK_EQ(MCCampaignResultsPilot(noneInUnit), 0);
+
+    // No pilot of that callsign here: none.
+    CHECK_EQ(MCCampaignResultsPilot(std::span<const bool>{}), -1);
+
+    // A mission's stand-in for the player's force is a placeholder mech with no part id, and its pilot sits in it
+    // (seen in a test session: FALCON's results went to the stand-in of MIS0203, part=-1). Only a unit in play counts.
+    CHECK(!MCCampaignResultsUnitInMission(-1));
+    CHECK(!MCCampaignResultsUnitInMission(0));
+    CHECK(MCCampaignResultsUnitInMission(512));
+    CHECK(MCCampaignResultsUnitInMission(896));
+    CHECK(MCCampaignResultsUnitInMission(1280));
+    const std::array standInFirst = {MCCampaignResultsUnitInMission(-1), MCCampaignResultsUnitInMission(896)};
+    CHECK_EQ(MCCampaignResultsPilot(standInFirst), 1);
 }
 
 /// <summary>

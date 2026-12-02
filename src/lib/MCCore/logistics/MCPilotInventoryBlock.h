@@ -43,6 +43,12 @@ public:
     /// </summary>
     void OnSellConfirmed(int32_t result) const;
 
+    /// <summary>
+    /// Port (co-op): whether a pilot row is being dragged or carried. Another player's pilot change does not rebuild the
+    /// pilot list then (the row holds the grab); the drop does.
+    /// </summary>
+    static bool DragActive();
+
     /// <summary>The pilot (null once it is gone); the caller keeps it as its pin.</summary>
     std::shared_ptr<MCLogWarrior> Warrior() const { return _Warrior.lock(); }
     /// <summary>
@@ -61,6 +67,8 @@ public:
     /// <see cref="Init"/>, never read.
     /// </summary>
     std::shared_ptr<MCLogVehicle> Vehicle() const { return _Vehicle.lock(); }
+    /// <summary>Sets the vehicle the pilot is in (none: the pilot is not in a vehicle).</summary>
+    void SetVehicle(std::weak_ptr<MCLogVehicle> vehicle) { _Vehicle = std::move(vehicle); }
 
 private:
     /// <summary>The pilot the block refers to (<see cref="Warrior"/>).</summary>
@@ -77,7 +85,14 @@ private:
     void OfferSale();
 
     /// <summary>Gives the pilot to <paramref name="mech"/> (force row <paramref name="row"/>) and says so.</summary>
-    void BoardMech(MCLogMech& mech, int32_t row) const;
+    bool BoardMech(MCLogMech& mech, int32_t row) const;
+
+    /// <summary>
+    /// Gives the dragged pilot to force vehicle <paramref name="vehicle"/> (at <paramref name="vehicleIndex"/> in the force
+    /// vehicles), as <see cref="BoardMech"/> does for a mech: only a vehicle that requires a campaign pilot, and only
+    /// by the player it is assigned to. Returns false on a refusal, and the caller puts the pilot back.
+    /// </summary>
+    bool BoardVehicle(MCLogVehicle& vehicle, int32_t vehicleIndex) const;
 
     /// <summary>Puts the pilot back in the inventory with the drop sound (fine over the inventory, refused elsewhere).</summary>
     void BackToInventory(MCGuiEvent& event) const;

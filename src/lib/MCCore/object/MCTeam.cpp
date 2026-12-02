@@ -1,9 +1,12 @@
 #include "stdafx.h"
 #include "object/MCTeam.h"
+#include <set>
+#include <tuple>
 #include "ai/MCMoveSystem.h"
 #include "engine/MCByteFlag.h"
 #include "lib/MCFatal.h"
 #include "mission/MCScenario.h"
+#include "main/MCCoopDiagnostics.h"
 #include "network/MCMultiPlayer.h"
 #include "object/MCContactSystem.h"
 #include "object/MCForces.h"
@@ -550,9 +553,35 @@ auto MCTeam::CalcEscapeVector(MCMover& mover, float range) -> MCVector3D
 
 auto MCTeam::StatusCount(std::span<int32_t> counts) -> void
 {
+    // This function runs every simulation frame; each distinct unresolved roster entry is logged once so the
+    // persistent log shows what the fallback did without flooding it.
+    static MCOncePerMission<std::tuple<int32_t, int32_t, int32_t>> loggedUnresolvedCoopMovers;
+
     for (int32_t i = 0; i < RosterSize(); i++)
     {
         std::shared_ptr<MCMover> mover = GetMoverFromPartId(Roster[i]);
+
+        if (mover == nullptr && MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+        {
+            // Campaign FITs can include inactive team mechs that do not belong to a commander group, so they have no
+            // mover part id in MoverRoster. Count those unresolved entries like other nonexistent movers instead of
+            // dereferencing a null lookup during the first scripted status count.
+            // A roster entry that never had a part id can never be created or scripted (scripts name parts by id),
+            // so it is not a unit that could still fight: it counts as destroyed, not as nonexistent, which a script's
+            // force-dead check (isdeadorfled) treats as alive for ever. One with an id that fails to resolve may be
+            // created later and still counts as nonexistent.
+            const bool neverHadId = Roster[i] < 0;
+            if (loggedUnresolvedCoopMovers.First({Id, i, Roster[i]}))
+            {
+                LogCooperativeCampaignDiagnostic(std::format(
+                    "MCTeam::StatusCount: unresolved co-op mover team={} rosterIndex={} partId={} counted {}", Id, i,
+                    Roster[i], neverHadId ? "destroyed" : "nonexistent"));
+            }
+
+            counts[neverHadId ? 2 : 8]++;
+            continue;
+        }
+
         Assert(mover != nullptr, static_cast<uint32_t>(i), " Team.statusCount: NULL roster object ");
         std::shared_ptr<const MCMechWarrior> pilot = mover->GetPilot();
 

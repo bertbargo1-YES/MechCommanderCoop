@@ -150,6 +150,7 @@ namespace
         {"objecttypeid", MCAblRoutineKey::ObjectTypeId},
         {"getterrainobjectpartid", MCAblRoutineKey::GetTerrainObjectPartId},
         {"getvehiclepartid", MCAblRoutineKey::GetVehiclePartId},
+        {"getvehicleid", MCAblRoutineKey::GetVehicleId},
         {"getweaponammo", MCAblRoutineKey::GetWeaponAmmo},
         {"inarea", MCAblRoutineKey::InArea},
         {"getsensorsworking", MCAblRoutineKey::GetSensorsWorking},

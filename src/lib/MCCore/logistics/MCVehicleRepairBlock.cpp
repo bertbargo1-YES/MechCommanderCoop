@@ -11,14 +11,32 @@
 #include "logistics/MCPurchaseScreen.h"
 #include "logistics/MCRepairScreen.h"
 #include "logistics/MCTicker.h"
+#include "logistics/MCUnitLimits.h"
 #include "logistics/MCVehicleInventoryBlock.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCLogistics.h"
+#include "main/MCLogWarrior.h"
+#include "main/MCLogisticsShared.h"
 #include "main/MCGameStrings.h"
+#include "network/MCMultiPlayer.h"
 #include "object/MCMasterComponent.h"
 #include "vfx/MCVfxFunctions.h"
 
 namespace
 {
+    /// <summary>The width of the mech row's left part (pilot panel) copied onto a pilot-required vehicle's row.</summary>
+    constexpr int32_t PilotPanelWidth = 128;
+
+    /// <summary>Where the Repair All button sits in a vehicle's row: at the left of the damage diagram, in the grid.</summary>
+    constexpr int32_t RepairButtonX = 0xe6;
+    constexpr int32_t RepairButtonY = 0x30;
+
+    /// <summary>The Repair All button's art: the mech row's enabled (lsrupm02) and greyed (lsrupm07) pictures.</summary>
+    std::shared_ptr<MCLogPort> RepairButtonArt(bool enabled)
+    {
+        return GlobalLog()->RepairPorts[enabled ? 3 : 5];
+    }
+
     /// <summary>What a vehicle row of the repair screen is doing with the mouse (one mouse: shared by every row).</summary>
     struct MCVehicleDrag
     {
@@ -88,16 +106,39 @@ auto MCVehicleRepairBlock::LeaveForce() const -> void
 
                 brief->ShowGuiWindow(false);
                 slot.Vehicle = -1;
+
+                // Port fix (co-op): the other players' screens still show the vehicle in its drop slot; a mech that
+                // leaves the force takes its slot back on every client (MCMechRepairBlock::UndeployMech), and so
+                // does a vehicle. Without it the guests keep a deployed ghost the host no longer has.
+                if (MultiPlayer() != nullptr)
+                {
+                    GlobalLog()->SendRemoveForceMessage(static_cast<int32_t>(&lance - std::data(GlobalLog()->DeploySlots)),
+                                                        static_cast<int32_t>(&slot - std::data(lance)));
+                }
             }
             else
             {
-                // Original behaviour: every other deployed vehicle moves up a row, even those before the one leaving.
-                --slot.Vehicle;
+                // Port fix: only the deployed vehicles after the one leaving move up a row, as the mechs' slots do. The
+                // original moved every other one up, even those before it, so the first drop slots' vehicles were
+                // taken for the wrong units (or for none, and the slot looked free to the next deployment). In a co-op
+                // campaign none moves here: ReorderVehicles (below) points the slots at their units again by identity
+                // (see MCDropSlotIndexAfterLeaving).
+                slot.Vehicle = MCDropSlotIndexAfterLeaving(slot.Vehicle, vehicleSlot,
+                                                           MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign);
             }
         }
     }
 
     std::shared_ptr<MCLogVehicle> leaving = Vehicle();
+
+    // The vehicle gives its campaign pilot back to the roster before it leaves the force.
+    if (leaving->PilotIndex >= 0)
+    {
+        GlobalLog()->ReleaseVehiclePilot(GlobalLog()->ForceVehicleList->GetVehicleIndex(leaving));
+        RepairScreen().CreatePilotInvBlock();
+        RepairScreen().SetUpPilotInv(true, true);
+    }
+
     leaving->Deployed = false;
     leaving->Assigned = false;
 
@@ -117,10 +158,59 @@ auto MCVehicleRepairBlock::LeaveForce() const -> void
     RepairScreen().RemoveVehicleFromList(*leaving);
     MCRepairScreen::CreateVhclInvBlock();
     RepairScreen().SetUpVhclInv(true, true);
+    if (!GlobalLog()->SyncCooperativeVehicleForceAssignment(*leaving, false))
+    {
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCLogistics: failed to synchronize vehicle force-to-reserve move stableId={} profile={}",
+            leaving->CooperativeMechID, leaving->FileName));
+    }
 }
 
 auto MCVehicleRepairBlock::HandleEvent(MCGuiEvent& event) -> void
 {
+    const std::shared_ptr<MCLogVehicle> ownedVehicle = Vehicle();
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    const bool hostCampaign = multiplayer != nullptr && multiplayer->CooperativeCampaign && multiplayer->IsHost;
+
+    // The host reassigns a vehicle's owner with Shift+right-click, exactly as for mechs (see MCMechRepairBlock). It
+    // runs before the edit gate: editing is limited to the assigned player, but assigning is the host's job whoever
+    // currently owns the vehicle.
+    static bool swallowRightUpAfterCycle = false;
+    if (hostCampaign && ownedVehicle != nullptr && GlobalLog()->CurrentScreen() != GlobalLog()->PurchaseScreen)
+    {
+        if (event.Type == MCGuiEventType::RightButtonUp && swallowRightUpAfterCycle)
+        {
+            // The button-up of an ownership click must not also drop or pick up anything.
+            swallowRightUpAfterCycle = false;
+            return;
+        }
+
+        if (event.Type == MCGuiEventType::RightButtonDown)
+        {
+            swallowRightUpAfterCycle = false;
+        }
+
+        if (event.Type == MCGuiEventType::RightButtonDown && event.ShiftKey != 0)
+        {
+            const uint32_t previousOwner = ownedVehicle->CooperativeOwnerID;
+            const bool reassigned = GlobalLog()->CycleCooperativeUnitOwner(*ownedVehicle);
+            swallowRightUpAfterCycle = true;
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCLogistics: Mech Bay shift-right-click vehicle assignment profile={} owner={} -> {} result={}",
+                ownedVehicle->FileName, previousOwner, ownedVehicle->CooperativeOwnerID,
+                reassigned ? "applied" : "rejected"));
+            return;
+        }
+    }
+
+    if (ownedVehicle != nullptr && !GlobalLog()->CanEditCooperativeUnit(*ownedVehicle))
+    {
+        // Port (co-op diagnostic): this also swallows the drop of a vehicle in hand (MCLogReadOnlyRowIgnoredDragClick).
+        MCLogReadOnlyRowIgnoredDragClick(*this, event, "Mech Bay vehicle", ownedVehicle->FileName,
+                                         ownedVehicle->CooperativeOwnerID);
+        return;
+    }
+
     if (GlobalLog()->CurrentScreen() == GlobalLog()->PurchaseScreen)
     {
         return;
@@ -156,6 +246,42 @@ auto MCVehicleRepairBlock::HandleEvent(MCGuiEvent& event) -> void
             {
                 RepairScreen().SelectVehicle(Vehicle());
                 return;
+            }
+
+            // The Repair All button of the selected vehicle (co-op campaign: its damage persists between missions).
+            if (GlobalLog()->CampaignVehiclesNeedPilots() && Vehicle()->NeedsRepair())
+            {
+                if (const std::shared_ptr<MCLogPort> art = RepairButtonArt(true); art != nullptr)
+                {
+                    const int32_t localX = event.X - GlobalX();
+                    const int32_t localY = event.Y - GlobalY();
+
+                    if (localX >= RepairButtonX && localX < RepairButtonX + art->Width() && localY >= RepairButtonY &&
+                        localY < RepairButtonY + art->Height())
+                    {
+                        RepairAll();
+                        return;
+                    }
+                }
+            }
+
+            // A click (either button) on the pilot's portrait of the selected vehicle gives the pilot back to the
+            // roster, as it does on a mech's row; it must not fall through to picking the vehicle up, which sends the
+            // whole vehicle back to the reserve.
+            if ((eventType == 1 || eventType == 3) && GlobalLog()->CampaignVehiclesNeedPilots() &&
+                Vehicle()->RequiresCampaignPilot() && Vehicle()->PilotIndex >= 0)
+            {
+                const int32_t localX = event.X - GlobalX();
+                const int32_t localY = event.Y - GlobalY();
+
+                if (localX >= 6 && localX < 0x2a && localY >= 0x26 && localY < 0x5a)
+                {
+                    GlobalLog()->ReleaseVehiclePilot(GlobalLog()->ForceVehicleList->GetVehicleIndex(Vehicle()), true);
+                    RepairScreen().CreatePilotInvBlock();
+                    RepairScreen().SetUpPilotInv(true, true);
+                    PlayLogSound(0x34);
+                    return;
+                }
             }
 
             if (!OnRow(*this, event))
@@ -254,6 +380,34 @@ auto MCVehicleRepairBlock::HandleEvent(MCGuiEvent& event) -> void
     }
 }
 
+auto MCVehicleRepairBlock::RepairAll() -> void
+{
+    const std::shared_ptr<MCLogVehicle> vehicle = Vehicle();
+
+    if (vehicle == nullptr || !vehicle->NeedsRepair())
+    {
+        return;
+    }
+
+    PlayLogSound(0x35);
+    const int32_t walletBefore = ResourcePoints;
+    const bool shortOfPoints =
+        vehicle->RepairWithin(ResourcePoints, GlobalLog()->InternalCost, GlobalLog()->ArmorCost);
+    GlobalLog()->SyncCooperativeUnitProfile(*vehicle);
+    LogCooperativeCampaignDiagnostic(std::format(
+        "MCLogistics: vehicle repair all stableId={} profile={} cost={} wallet={} stillDamaged={} short={}",
+        vehicle->CooperativeMechID, vehicle->FileName, walletBefore - ResourcePoints, ResourcePoints,
+        vehicle->NeedsRepair(), shortOfPoints));
+
+    if (shortOfPoints)
+    {
+        GuiSystem().Release();
+        Drag.LeftDrag = false;
+        ShowLogMessage(0x57);
+        PlayLogSound(0x33);
+    }
+}
+
 auto MCVehicleRepairBlock::DrawDamageDiagram(MCLogPort& port) const -> void
 {
     const std::shared_ptr<MCLogVehicle> vehicle = Vehicle();
@@ -318,6 +472,20 @@ auto MCVehicleRepairBlock::PaintRow(MCLogPort& port, int32_t top, bool briefing,
 
     MCLogBlockPort back(port.Frame(), 0, top, rowArt->Width(), rowArt->Height(), true);
     VfxPaneCopy(rowArt->Frame(), 0, 0, back.Frame(), 0, 0, -1);
+
+    // A vehicle that needs a campaign pilot has the mech row's pilot panel (portrait, callsign, rank, skills) in place
+    // of the speed and type texts; the payload list and the diagram keep their places. Exempt vehicles are as before.
+    // The briefing's panel for the selected unit has it too (the same left strip as the mech's briefing panel).
+    const bool pilotPanel = GlobalLog()->CampaignVehiclesNeedPilots() && Vehicle()->RequiresCampaignPilot();
+    const std::shared_ptr<MCLogPort> panelArt = briefing ? LogScreenArt("lsbbkm00.tga") : GlobalLog()->RepairBackPort;
+
+    if (pilotPanel && panelArt != nullptr)
+    {
+        MCPane left = panelArt->Frame();
+        left.X1 = left.X0 + PilotPanelWidth - 1;
+        VfxPaneCopy(left, 0, 0, back.Frame(), 0, 0, -1);
+    }
+
     CopyArt(back, 5, 4, std::format("lscflv{:02}.tga", Vehicle()->NameIndex));
     const int32_t diagramX = briefing ? 0x124 : 0x11d;
 
@@ -347,17 +515,52 @@ auto MCVehicleRepairBlock::PaintRow(MCLogPort& port, int32_t top, bool briefing,
         }
     }
 
+    // Co-op campaign, a vehicle with a pilot panel (not the briefing's copy): the mech row's battle rating gauge (the
+    // capsule with the lightning bolt), with the pilot's fit for the vehicle's weight class on it.
+    if (pilotPanel && !briefing)
+    {
+        Vehicle()->CalcBR();
+        Vehicle()->CalcPilotModifier();
+        DrawBattleRatingGauge(back, Vehicle()->BattleRating, Vehicle()->PilotModifier);
+    }
+
+    // Co-op campaign: whether the vehicle needs a campaign pilot, under its payload as on the shop card.
+    if (!briefing && GlobalLog()->CampaignVehiclesNeedPilots())
+    {
+        DrawVehiclePilotLine(back, 0x8e, (GreenFont->Height() + 1) * line + 0x19, Vehicle()->RequiresCampaignPilot(),
+                             MCLogVehicle::IsSupplyTruckChassis(Vehicle()->Chassis));
+    }
+
     const std::string& weightClass = Vehicle()->InventoryBlock->WeightClassText;
     WriteText(*BlueFont, back, 6, 0x11,
               MCFormatPrintf(LoadGameString(0x53, 0xfe).c_str(), static_cast<double>(Vehicle()->CurTonnage),
                              weightClass.c_str()));
-    WriteText(*YellowDropFont, back, 6, 0x29, std::format("{} m/s", Vehicle()->MaxMoveSpeed));
-    WriteText(*YellowDropFont, back, 6, 0x3b, weightClass);
+    if (pilotPanel)
+    {
+        PaintPilot(back, 0);
+    }
+    else
+    {
+        WriteText(*YellowDropFont, back, 6, 0x29, std::format("{} m/s", Vehicle()->MaxMoveSpeed));
+        WriteText(*YellowDropFont, back, 6, 0x3b, weightClass);
+    }
 
     if (briefing)
     {
         return;
     }
+
+    // The Repair All button, lit when the vehicle is damaged (co-op campaign: its damage persists between missions).
+    if (GlobalLog()->CampaignVehiclesNeedPilots())
+    {
+        if (const std::shared_ptr<MCLogPort> button = RepairButtonArt(Vehicle()->NeedsRepair()); button != nullptr)
+        {
+            button->CopyTo(back.Frame(), RepairButtonX, RepairButtonY, true);
+        }
+    }
+
+    const bool cooperative = MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign;
+    const bool readOnlyOwner = cooperative && !GlobalLog()->CanEditCooperativeUnit(*Vehicle());
 
     if (framed)
     {
@@ -367,9 +570,61 @@ auto MCVehicleRepairBlock::PaintRow(MCLogPort& port, int32_t top, bool briefing,
         DrawLine(back.Frame(), 1, Height() - 3, Width(), Height() - 3, 0xf2);
         DrawLine(back.Frame(), Width(), 0, Width(), Height() - 3, 0xf2);
     }
-    else
+
+    // Shadowed unless it is the selected row and the local player may edit it, as the mech rows are.
+    if (!framed || readOnlyOwner)
     {
         MCLogistics::Darken(0, LogisticFadetable(), back);
+    }
+
+    if (cooperative)
+    {
+        // The owner's coloured outline and number, drawn after the shadowing so they stay legible.
+        DrawCooperativeOwnerMarker(back.Frame(), 0, 0, rowArt->Width(), rowArt->Height(), Vehicle()->CooperativeOwnerSlot,
+                                   0xd8, 1);
+    }
+}
+
+auto MCVehicleRepairBlock::PaintPilot(MCLogPort& port, int32_t top) const -> void
+{
+    const std::shared_ptr<MCLogVehicle> vehicle = Vehicle();
+    std::shared_ptr<MCLogWarrior> warrior;
+
+    if (vehicle == nullptr || vehicle->PilotIndex < 0 ||
+        GlobalLog()->AssignedWarriorList->GetWarriorInfo(vehicle->PilotIndex, warrior) != 0 || warrior == nullptr)
+    {
+        return;
+    }
+
+    // As the mech row's pilot panel (MCMechRepairBlock::PaintPilot), at the same places.
+    if (const std::shared_ptr<MCLogPort> portrait = LogScreenArt(warrior->Picture))
+    {
+        portrait->CopyTo(port.Frame(), 6, top + 0x26, true);
+    }
+
+    WriteText(*YellowDropFont, port, 0x2d, top + 0x2a, warrior->Callsign);
+
+    if (warrior->Rank >= 0 && warrior->Rank <= 3)
+    {
+        WriteText(*YellowDropFont, port, 0x2d, top + 0x3c,
+                  LoadGameString(0x70 + static_cast<uint32_t>(warrior->Rank), 0xfe));
+    }
+
+    MCLogistics::DrawPilotSkillBar(*warrior, 3, 0x2e, top + 0x4a, 0, 0x36, WinHeight, port);
+    MCLogistics::DrawPilotSkillBar(*warrior, 0, 0x2e, top + 0x53, 0, 0x36, WinHeight, port);
+    MCLogistics::DrawPilotSkillBar(*warrior, 1, 0x2e, top + 0x5c, 0, 0x36, WinHeight, port);
+    MCLogistics::DrawPilotSkillBar(*warrior, 2, 0x2e, top + 0x65, 0, 0x36, WinHeight, port);
+
+    // One 2x2 pip per point of health.
+    int32_t xPos = 0xc;
+
+    for (auto pips = static_cast<int32_t>(warrior->Health); pips > 0; --pips)
+    {
+        AGPixelWrite(port.Frame(), xPos, top + 0x22, 0xcf);
+        AGPixelWrite(port.Frame(), xPos + 1, top + 0x22, 0xcf);
+        AGPixelWrite(port.Frame(), xPos + 1, top + 0x23, 0xee);
+        AGPixelWrite(port.Frame(), xPos, top + 0x23, 0xcf);
+        xPos += 3;
     }
 }
 

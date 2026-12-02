@@ -25,10 +25,10 @@ namespace
             mover.GetPilot()->TacOrderQueueExecuting = true;
         }
 
-        void SendToServer(MCTacticalOrder& order, bool queued, std::span<int32_t> moverParts,
-                          std::span<const std::weak_ptr<MCMoverGroup>> groups, bool fromGroup) override
+        void SendToServer(MCTacticalOrder& order, bool sortMovers, std::span<int32_t> moverParts,
+                          std::span<const std::weak_ptr<MCMoverGroup>> groups, bool queuePlayerOrder) override
         {
-            MultiPlayer()->SendPlayerOrder(order, queued, moverParts, groups, fromGroup);
+            MultiPlayer()->SendPlayerOrder(order, sortMovers, moverParts, groups, queuePlayerOrder);
         }
     };
 }

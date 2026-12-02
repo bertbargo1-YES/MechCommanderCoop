@@ -264,6 +264,27 @@ TEST_CASE("byteflag: flags are bytes of 0xFF, drawn into through the renderer")
     }
 
     CHECK(!flags.GetFlag(0, 0));
+
+    // The count and the checksum cover the grid only (the co-op fog log lines): two grids compare by them.
+    MCByteFlag counted(4, 6, false);
+    MCByteFlag same(4, 6, false);
+    CHECK_EQ(counted.CountSet(), 0u);
+    CHECK_EQ(counted.Checksum(), same.Checksum());
+    counted.SetFlag(1, 2);
+    counted.SetFlag(3, 5);
+    CHECK_EQ(counted.CountSet(), 2u);
+    CHECK(counted.Checksum() != same.Checksum());
+    same.SetFlag(3, 5);
+    same.SetFlag(1, 2);
+    CHECK_EQ(counted.Checksum(), same.Checksum());
+    // One flag in a different place: the same count, another checksum.
+    MCByteFlag moved(4, 6, false);
+    moved.SetFlag(1, 3);
+    moved.SetFlag(3, 5);
+    CHECK_EQ(moved.CountSet(), 2u);
+    CHECK(moved.Checksum() != counted.Checksum());
+    counted.ResetAll(true);
+    CHECK_EQ(counted.CountSet(), 24u);
 }
 
 TEST_CASE("craters: the slots are a ring, the oldest crater gives way to the newest")

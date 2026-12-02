@@ -9,6 +9,20 @@ class MCGuiObject;
 /// <summary>The difficulty (0 easy, 1 regular, 2 hard; starts at 1). An <c>int32_t</c>: the drop-down edits it.</summary>
 extern int32_t GameDifficulty;
 
+/// <summary>
+/// Port (co-op): whether the player picked the difficulty in the DIFFICULTY drop-down (PREFS "DifficultyChosen"), as
+/// opposed to having the value a PREFS.CFG came with. The retail install's file says easy, and a profile that saved
+/// its preferences for any other setting carries that easy on.
+/// </summary>
+extern bool GameDifficultyChosen;
+
+/// <summary>
+/// Port (co-op): the host of a cooperative campaign starts on regular unless the player chose a difficulty
+/// (<see cref="GameDifficultyChosen"/>).
+/// </summary>
+/// <returns>Whether the difficulty was changed to regular.</returns>
+bool UseRegularDifficultyUnlessChosen();
+
 /// <summary>Draws the 45-pixel sprites only (PREFS "Force45Pixel"; the GUI, camera, interface and terrain map read it).</summary>
 extern bool Only45Pixel;
 

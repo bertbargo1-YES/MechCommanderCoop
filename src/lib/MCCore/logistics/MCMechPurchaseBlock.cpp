@@ -11,7 +11,9 @@
 #include "logistics/MCTicker.h"
 #include "logistics/MCUnitLimits.h"
 #include "main/MCLogistics.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCGameStrings.h"
+#include "network/MCMultiPlayer.h"
 #include "object/MCMasterComponent.h"
 #include "vfx/MCVfxFunctions.h"
 
@@ -75,18 +77,61 @@ auto MCMechPurchaseBlock::OnBuyConfirmed(int32_t result, int32_t quantity) -> vo
     }
 
     MCPurMechData& data = *PurMech()->Variants[static_cast<size_t>(CurVariant)];
+    if (GlobalLog()->RequestCampaignPurchase(MCCampaignPurchaseKind::Mech, data.FileName, quantity))
+    {
+        return;
+    }
 
+    uint32_t firstMechID = 0;
+    uint16_t mechIDCount = 0;
     for (int32_t count = quantity; count > 0; --count)
     {
-        GlobalLog()->MechList->AddMech(data.FileName.data(), false, true, true);
+        const std::shared_ptr<MCLogMech> mech = GlobalLog()->MechList->AddMech(data.FileName.data(), false, true, true);
+        if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+        {
+            mech->CooperativeOwnerID = MultiPlayer()->HostID;
+            const std::vector<uint32_t> teammates =
+                MultiPlayer()->Match.TeamPlayerIds(true, MultiPlayer()->HostID);
+            const auto host = std::ranges::find(teammates, MultiPlayer()->HostID);
+            mech->CooperativeOwnerSlot =
+                host != teammates.end() ? static_cast<uint32_t>(host - teammates.begin()) : 0;
+        }
     }
 
     GlobalLog()->ReorderMechs();
+    const bool coOpCampaign = MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign;
+    if (coOpCampaign && MultiPlayer()->IsHost)
+    {
+        // Allocate in the final shared roster order. AddMech sorts as it inserts, so assigning inside the creation
+        // loop could bind the first ID to a different identical chassis on guests.
+        for (const std::shared_ptr<MCLogMech>& mech : GlobalLog()->MechList->Mechs)
+        {
+            if (mech->CooperativeMechID != 0)
+            {
+                continue;
+            }
+            const uint32_t assignedID = GlobalLog()->EnsureCooperativeMechId(*mech);
+            if (mechIDCount == 0)
+            {
+                firstMechID = assignedID;
+            }
+            if (assignedID != firstMechID + mechIDCount)
+            {
+                LogCooperativeCampaignDiagnostic(std::format(
+                    "MCMechPurchaseBlock: noncontiguous host purchase IDs first={} current={} count={}",
+                    firstMechID, assignedID, mechIDCount));
+            }
+            ++mechIDCount;
+        }
+        GlobalLog()->LogCooperativeCompanyMechIdentities("host-purchase-commit");
+    }
     MCPurchaseScreen::CreateMechInvBlock();
     GlobalLog()->PurchaseScreen->SetUpMechInv(true, true);
     data.NumAvailable -= quantity;
     DrawBackground(Row);
     ResourcePoints -= GlobalLog()->PurchaseDialog->UnitCost * quantity;
+    GlobalLog()->BroadcastCampaignPurchase(MCCampaignPurchaseKind::Mech, data.FileName, quantity,
+                                           firstMechID, coOpCampaign ? mechIDCount : 0);
     CheckNumUnits();
 }
 

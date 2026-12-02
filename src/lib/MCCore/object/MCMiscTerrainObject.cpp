@@ -8,6 +8,8 @@
 #include "engine/MCPolygonElement.h"
 #include "engine/MCVfxElement.h"
 #include "lib/MCFatal.h"
+#include "main/MCCoopDiagnostics.h"
+#include "main/MCMissionGlobals.h"
 #include "network/MCMultiPlayer.h"
 #include "object/MCMiscTerrainObjectType.h"
 #include "object/MCObjectDrawing.h"
@@ -371,6 +373,15 @@ auto MCMiscTerrainObject::SetDamage(float newDamage) -> void
         else
         {
             GlobalMoveMap().CloseArea(area);
+
+            // Port diagnostic (co-op): a blown bridge shuts its area, and every route through it with it.
+            if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+            {
+                LogCooperativeCampaignDiagnostic(std::format(
+                    "MCMP_ROUTE;event=bridge-destroyed;t={:.0f};part={};tile=({},{});area={};areaType={};at=({:.0f},{:.0f})",
+                    ScenarioTime, PartId, tileR, tileC, area, GlobalMoveMap().Areas[static_cast<size_t>(area)].Type,
+                    Position.X, Position.Y));
+            }
         }
 
         SetAllCells(tile, 0);

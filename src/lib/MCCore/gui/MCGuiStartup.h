@@ -12,6 +12,7 @@ int RunGame(std::string_view commandLine);
 
 /// <summary>
 /// Reads the command line's switches: <c>-mission n</c> (or <c>+ n</c>), <c>-network file</c>, <c>-load file</c>, and
-/// the port's <c>-renderer</c>, <c>-gpudraw</c>, <c>-gpudump</c>, <c>-framelog</c>, <c>-fps</c> and <c>-novsync</c>.
+/// the port's <c>-renderer</c>, <c>-gpudraw</c>, <c>-gpudump</c>, <c>-framelog</c>, <c>-fps</c>, <c>-novsync</c>,
+/// <c>-coop-test-commands</c>, <c>-coop-base-dropzones</c> and <c>-coop-enemy-player-strikes</c>.
 /// </summary>
 void ParseCommandLine(std::string_view commandLine);

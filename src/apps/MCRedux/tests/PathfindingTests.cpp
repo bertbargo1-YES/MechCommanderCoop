@@ -13,6 +13,7 @@
 #include "object/MCObjectSystem.h"
 #include "object/MCObjectQueue.h"
 #include "terrain/MCTerrain.h"
+#include <map>
 #include <random>
 
 /// <summary>
@@ -48,8 +49,22 @@ namespace
     public:
         static MissionMap& Get()
         {
-            static MissionMap map;
+            static MissionMap map("m0101");
             return map;
+        }
+
+        /// <summary>Another mission's terrain (its geometry read from the terrain's .fit), loaded once per run.</summary>
+        static MissionMap& GetNamed(const std::string& terrain)
+        {
+            static std::map<std::string, std::unique_ptr<MissionMap>> maps;
+            std::unique_ptr<MissionMap>& map = maps[terrain];
+
+            if (map == nullptr)
+            {
+                map.reset(new MissionMap(terrain));
+            }
+
+            return *map;
         }
 
         /// <summary>
@@ -59,7 +74,9 @@ namespace
         class Installed
         {
         public:
-            Installed() : _Map(Get())
+            Installed() : Installed(Get()) {}
+
+            explicit Installed(MissionMap& map) : _Map(map)
             {
                 _Previous = MCGameContext::Current().SetMoveSystem(std::move(_Map.System));
                 _PreviousObjects = MCGameContext::Current().SetObjectSystem(std::make_unique<MCObjectSystem>(nullptr));
@@ -128,24 +145,62 @@ namespace
     private:
         static constexpr float RunSpeed = 25.0f;
 
-        MissionMap()
+        explicit MissionMap(std::string terrain) : _Terrain(std::move(terrain))
         {
             Error = Load();
             Ready = Error.empty();
         }
 
-        std::string Load()
-        {
-            MCTestGame::OpenFastFiles();
+        std::string _Terrain;
 
-            // data\terrain\m0101.fit [TerrainData].
-            MCTerrain::VerticesBlockSide = 20;
-            MCTerrain::BlocksMapSide = 6;
-            MCTerrain::MetersPerVertex = 128.0f;
+    public:
+        /// <summary>Sets the terrain geometry globals for this map (they are shared, so each test sets them again).</summary>
+        std::string ApplyGeometry() const
+        {
+            int32_t verticesBlockSide = 20;
+            int32_t blocksMapSide = 6;
+            float metersPerVertex = 128.0f;
+
+            // data\terrain\m0101.fit [TerrainData] for mission 1 (as before); another terrain's own file.
+            if (_Terrain != "m0101")
+            {
+                MCFitIniFile terrainFile;
+
+                if (terrainFile.Open(std::format("data\\terrain\\{}.fit", _Terrain)) != 0 ||
+                    terrainFile.SeekBlock("TerrainData") != 0)
+                {
+                    return _Terrain + ".fit [TerrainData] not found";
+                }
+
+                verticesBlockSide = terrainFile.Read<int32_t>("VerticesBlockSide").value_or(0);
+                blocksMapSide = terrainFile.Read<int32_t>("BlocksMapSide").value_or(0);
+                metersPerVertex = terrainFile.Read<float>("MetersPerVertex").value_or(0.0f);
+
+                if (verticesBlockSide <= 0 || blocksMapSide <= 0 || metersPerVertex <= 0.0f)
+                {
+                    return _Terrain + ".fit geometry missing";
+                }
+            }
+
+            MCTerrain::VerticesBlockSide = verticesBlockSide;
+            MCTerrain::BlocksMapSide = blocksMapSide;
+            MCTerrain::MetersPerVertex = metersPerVertex;
             MCTerrain::OneOvermetersPerVertex = 1.0f / MCTerrain::MetersPerVertex;
             MCTerrain::MetersBlockSide = static_cast<float>(MCTerrain::VerticesBlockSide) * MCTerrain::MetersPerVertex;
             MCTerrain::MetersPerVertexDivMapcellDim = MCTerrain::MetersPerVertex * (1.0f / 3.0f);
             WorldUnitsMapSide = static_cast<float>(MCTerrain::BlocksMapSide) * MCTerrain::MetersBlockSide;
+            return {};
+        }
+
+    private:
+        std::string Load()
+        {
+            MCTestGame::OpenFastFiles();
+
+            if (std::string error = ApplyGeometry(); !error.empty())
+            {
+                return error;
+            }
 
             // data\missions\gamesys.fit [Pathfinding] (loadMoverGameSystem). MIS0101 has no [Planet] block, so the
             // overlay costs stay as read.
@@ -168,16 +223,16 @@ namespace
 
             MCFile mapFile;
 
-            if (mapFile.Open("data\\terrain\\m0101.dat") != 0)
+            if (mapFile.Open(std::format("data\\terrain\\{}.dat", _Terrain)) != 0)
             {
-                return "m0101.dat not found";
+                return _Terrain + ".dat not found";
             }
 
             MCFile globalFile;
 
-            if (globalFile.Open("data\\terrain\\m0101.gmm") != 0)
+            if (globalFile.Open(std::format("data\\terrain\\{}.gmm", _Terrain)) != 0)
             {
-                return "m0101.gmm not found";
+                return _Terrain + ".gmm not found";
             }
 
             std::expected<std::unique_ptr<MCMoveSystem>, std::string> loaded =
@@ -681,4 +736,127 @@ TEST_CASE("game: every retail terrain's movement and global maps read")
             CHECK_EQ(map.has_value() ? std::string() : name + ".dat: " + map.error(), std::string());
         }
     }
+}
+
+namespace
+{
+    /// <summary>One probe: a unit's place and where it was trying to go, from a play log.</summary>
+    struct RouteProbe
+    {
+        const char* What;
+        MCVector3D From;
+        MCVector3D To;
+    };
+
+    /// <summary>The cell's area, its kind (0 ground, 1/2 a bridge) and whether it is closed, as text.</summary>
+    std::string AreaText(const MissionMap& map, MCVector3D at)
+    {
+        const Cell cell = MissionMap::CellOf(at);
+        const int32_t area = GlobalMoveMap().CalcArea(cell.Row / MapCellDim, cell.Col / MapCellDim);
+        const MCMapTile& tile = GameMap().Map[(cell.Row / MapCellDim) * GameMap().Width + cell.Col / MapCellDim];
+        std::string text = std::format("cell ({},{}) passable={} overlay={:#x} area={}", cell.Row, cell.Col,
+                                       map.Passable(cell.Row, cell.Col), tile.Overlay & 0x7f, area);
+
+        if (area >= 0)
+        {
+            const MCGlobalMapArea& info = GlobalMoveMap().Areas[area];
+            text += std::format(" (type={} doors={} closed={})", info.Type, info.NumDoors, info.Closed);
+        }
+
+        return text;
+    }
+
+    /// <summary>Runs the probes on <paramref name="terrain"/>: areas, the door route and a local path.</summary>
+    void ProbeRoutes(const std::string& terrain, std::span<const RouteProbe> probes)
+    {
+        if (!MCTestGame::Available())
+        {
+            return;
+        }
+
+        MissionMap& map = MissionMap::GetNamed(terrain);
+
+        if (!map.Ready)
+        {
+            std::cout << "  " << terrain << " not loaded: " << map.Error << "\n";
+            return;
+        }
+
+        const MissionMap::Installed installed(map);
+        REQUIRE_EQ(map.ApplyGeometry(), std::string());
+        std::cout << std::format("  {}: {}x{} tiles, {} areas, {} doors, sector {}, simple range {}\n", terrain,
+                                 GameMap().Width, GameMap().Height, GlobalMoveMap().NumAreas,
+                                 GlobalMoveMap().NumDoors, GlobalMoveMap().SectorDim, SimpleMovePathRange);
+
+        for (const RouteProbe& probe : probes)
+        {
+            const Cell from = MissionMap::CellOf(probe.From);
+            const Cell to = MissionMap::CellOf(probe.To);
+            const int32_t fromArea = GlobalMoveMap().CalcArea(from.Row / MapCellDim, from.Col / MapCellDim);
+            const int32_t toArea = GlobalMoveMap().CalcArea(to.Row / MapCellDim, to.Col / MapCellDim);
+            static MCGlobalPathStep globalPath[MCGlobalMap::MaxPathSteps];
+            const int32_t doorSteps = GlobalMoveMap().CalcPath(fromArea, toArea, globalPath);
+            static MCMovePath path{};
+            // The short-range search only within its window (as MechWarrior::calcMovePath decides).
+            const bool simple = std::abs(to.Row / MapCellDim - from.Row / MapCellDim) <= SimpleMovePathRange &&
+                                std::abs(to.Col / MapCellDim - from.Col / MapCellDim) <= SimpleMovePathRange;
+            const int32_t localSteps = simple ? PlanLocal(map, path, probe.From, probe.To) : -99;
+            // The whole route as the game plans it (door path, then one leg per area).
+            const RouteCheck route = PlanRoute(map, probe.From, probe.To);
+            std::cout << std::format("  {}\n    from {}\n    to   {}\n    door route steps={} local path steps={} "
+                                     "(-99: out of the window) whole route legs={} steps={} problem='{}'\n",
+                                     probe.What, AreaText(map, probe.From), AreaText(map, probe.To), doorSteps,
+                                     localSteps, route.Legs, route.Steps, route.Problem);
+
+            for (int32_t i = 0; i < doorSteps; i++)
+            {
+                const MCGlobalMapArea& area = GlobalMoveMap().Areas[globalPath[i].ThruArea];
+                std::cout << std::format("      via area {} (type={}) door {} cell ({},{})\n", globalPath[i].ThruArea,
+                                         area.Type, globalPath[i].GoalDoor, globalPath[i].GoalCell[0],
+                                         globalPath[i].GoalCell[1]);
+            }
+
+            // The tiles on the straight line between them: kind of ground, and bridge areas.
+            const int32_t samples = 24;
+            std::string line = "    line:";
+
+            for (int32_t s = 0; s <= samples; s++)
+            {
+                const float f = static_cast<float>(s) / samples;
+                const MCVector3D at(probe.From.X + (probe.To.X - probe.From.X) * f,
+                                    probe.From.Y + (probe.To.Y - probe.From.Y) * f, 0.0f);
+                const Cell cell = MissionMap::CellOf(at);
+                const int32_t area = GlobalMoveMap().CalcArea(cell.Row / MapCellDim, cell.Col / MapCellDim);
+                const int32_t type = area >= 0 ? GlobalMoveMap().Areas[area].Type : -1;
+                line += std::format(" {}{}{}", area, type > 0 ? "B" : "", map.Passable(cell.Row, cell.Col) ? "" : "x");
+            }
+
+            std::cout << line << "\n";
+        }
+    }
+}
+
+// Temporary diagnostic (2026-11-17): the enemy groups that stood still in MIS0405 and MIS0404, at the places the logs
+// give, through the game's own path finders on the real maps.
+TEST_CASE("game: probe the routes of the enemies that stood still in MIS0405 and MIS0404")
+{
+    // MIS0405 run 1: the JM6 group's "no route" (-7) places and its attack target (player Loki 908, t=300); then the
+    // same group's scripted goal; MIS0404: the Hunchbacks' first path point to their next point and their sentry post.
+    const std::array<RouteProbe, 6> mis0405 = {{
+        {"JM6 2072 at t=282 to Loki 908", MCVector3D(1686, -3276, 0), MCVector3D(1650, -2713, 0)},
+        {"JM6 2074 at t=288 to Loki 908", MCVector3D(1655, -3321, 0), MCVector3D(1650, -2713, 0)},
+        {"JM6 2075 at t=293 to Loki 908", MCVector3D(1739, -3236, 0), MCVector3D(1650, -2713, 0)},
+        {"JM6 2073 at t=314 to Loki 908", MCVector3D(2008, -3520, 0), MCVector3D(1650, -2713, 0)},
+        {"JM6 2074 at t=288 to its scripted goal", MCVector3D(1655, -3321, 0), MCVector3D(-1860, 9526, 0)},
+        {"Loki 908 to the JM6 (other way)", MCVector3D(1650, -2713, 0), MCVector3D(1655, -3321, 0)},
+    }};
+    ProbeRoutes("m0405", mis0405);
+
+    const std::array<RouteProbe, 3> mis0404 = {{
+        {"Hunchback at its first point to its second", MCVector3D(-1015, -2126, 0), MCVector3D(-3555, 2909, 0)},
+        {"Hunchback at its first point to its sentry post", MCVector3D(-1015, -2126, 0),
+         MCVector3D(-3820, 2286, 0)},
+        {"Hunchback start to its first point", MCVector3D(-500, -8000, 0), MCVector3D(-992, -2115, 0)},
+    }};
+    ProbeRoutes("m0404", mis0404);
 }

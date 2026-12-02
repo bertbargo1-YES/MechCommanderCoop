@@ -82,15 +82,18 @@ public:
     /// Marks the circle a looker at <paramref name="looker"/> sees as visible for <paramref name="who"/> (1: the
     /// Inner Sphere bits, else the Clan bits). Only full-circle looks (<paramref name="angle"/> 360) are handled;
     /// the radius comes from <c>VisualRangeTable</c> for the highest cell elevation around the looker.
+    /// <paramref name="lookerPart"/> is the looking unit's part, for the co-op MCMP_FOG log line only.
     /// </summary>
-    void MarkSeen(const MCVector3D& looker, const MCVector3D& lookVector, float angle, float range, uint8_t who) const;
+    void MarkSeen(const MCVector3D& looker, const MCVector3D& lookVector, float angle, float range, uint8_t who,
+                  int32_t lookerPart = -1) const;
 
     /// <summary>
     /// Marks a circle of <paramref name="range"/> around <paramref name="looker"/> as visible (only for a
-    /// 360-degree <paramref name="angle"/>).
+    /// 360-degree <paramref name="angle"/>). <paramref name="lookerPart"/> is the unit at its centre, for the co-op
+    /// MCMP_FOG log line only.
     /// </summary>
-    void MarkRadiusSeen(const MCVector3D& looker, const MCVector3D& lookVector, float angle, float range,
-                        uint8_t who) const;
+    void MarkRadiusSeen(const MCVector3D& looker, const MCVector3D& lookVector, float angle, float range, uint8_t who,
+                        int32_t lookerPart = -1) const;
 
     /// <summary>The home team's visible-this-frame bits (the Clans' when the home team's alignment is -1).</summary>
     MCByteFlag& HomeVisibleBits() const;

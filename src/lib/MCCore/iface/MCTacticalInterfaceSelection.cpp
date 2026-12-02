@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "ai/MCRefit.h"
 #include "iface/MCTacticalInterface.h"
 #include "ai/MCMoveSystem.h"
 #include "iface/MCCommandParser.h"
@@ -429,9 +430,20 @@ auto MCTacticalInterface::RefitCheck(std::shared_ptr<MCGameObject> target) const
     }
 
     auto vehicle = std::static_pointer_cast<MCMover>(object);
-    return 0.0f < vehicle->GetRefitPoints() && target != nullptr && IsMoverClass(target->ObjectClass) &&
-           static_cast<MCMover&>(*target).NeedsRefit(vehicle->AmmoTruck) != 0 &&
-           static_cast<MCMover&>(*target).NetPlayerId > -1;
+
+    if (!(0.0f < vehicle->GetRefitPoints()) || target == nullptr || !IsMoverClass(target->ObjectClass) ||
+        static_cast<MCMover&>(*target).NeedsRefit(vehicle->AmmoTruck | RefitByTruck) == 0)
+    {
+        return false;
+    }
+
+    auto& mover = static_cast<MCMover&>(*target);
+
+    // NetPlayerId is set only for the movers this client owns, but a refit or ammo truck serves any working friendly
+    // mover: another player's, an ally's or a captured one.
+    return mover.NetPlayerId > -1 ||
+           (mover.IsDestroyed() == 0 &&
+            (mover.GetAlignment() == HomeTeam()->Alignment || AlliedTeam() == mover.GetTeam()));
 }
 
 auto MCTacticalInterface::GetFixedCheck(std::shared_ptr<MCGameObject> target) const -> bool
@@ -461,8 +473,7 @@ auto MCTacticalInterface::GetFixedCheck(std::shared_ptr<MCGameObject> target) co
     auto mover = std::static_pointer_cast<MCMover>(object);
     const int32_t mechBay = static_cast<MCTreeBuilding&>(*target).MechBay;
 
-    if (mover->NeedsRefit(0) == 0 || !((mover->ObjectClass == MCObjectClass::BattleMech && mechBay != 0) ||
-                                       (mover->ObjectClass == MCObjectClass::GroundVehicle && mechBay == 0)))
+    if (mover->NeedsRefit(0) == 0 || !RefitBaySuits(*mover, mechBay))
     {
         return false;
     }

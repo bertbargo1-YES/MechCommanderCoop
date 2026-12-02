@@ -24,6 +24,8 @@
 #include "object/MCExplosionType.h"
 #include "object/MCMoverGroup.h"
 #include "object/MCGroundVehicleControlData.h"
+#include "object/MCGroundVehicleDynamics.h"
+#include "object/MCGroundVehicleType.h"
 #include "object/MCJet.h"
 #include "object/MCJetType.h"
 #include "object/MCLaser.h"
@@ -100,6 +102,19 @@ auto MCGroundVehicle::NetUpdateMovement() -> void
         return;
     }
 
+    // A host-driven copy standing still turns to the host's facing (the host's AI turns its vehicle to a target outside
+    // its fire arc; that decision is not made here). A standing copy is given a one-step path at its own cell on every
+    // update, so "standing" is no path, or the last step reached.
+    std::optional<MCVector3D> nextDestination = path.CurrentDestination();
+    const bool standing = path.NumSteps == 0 || path.CurStep >= path.NumSteps ||
+                          (path.CurStep == path.NumSteps - 1 && nextDestination &&
+                           static_cast<float>(DistanceFrom(*nextDestination)) < MoveMarginOfError[1]);
+
+    if (standing && PivotToHostFacing(controlData))
+    {
+        return;
+    }
+
     float newRotatePerSec = static_cast<float>(PivotTo());
 
     if (newRotatePerSec != 0.0f)
@@ -122,7 +137,59 @@ auto MCGroundVehicle::NetUpdateMovement() -> void
     }
 
     SetControlSettings(newRotate, newThrottleSetting, newRotatePerSec, minThrottle, maxThrottle);
-    UpdateTurret(newRotatePerSec);
+
+    if (!TurnTurretToHost(controlData))
+    {
+        UpdateTurret(newRotatePerSec);
+    }
+}
+
+auto MCGroundVehicle::PivotToHostFacing(MCGroundVehicleControlData& controlData) -> bool
+{
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+
+    if (!HasHostFacing || multiplayer == nullptr || !multiplayer->CooperativeCampaign || multiplayer->IsServer)
+    {
+        return false;
+    }
+
+    // Within about two of the host's 1.4-degree steps it is facing the same way.
+    constexpr float deadBand = 3.0f;
+    const float crossZ = Frame.I.X * Frame.J.Y - Frame.I.Y * Frame.J.X;
+    const float turn = MCHostFacingTurn(HostBodyAngle, NetBodyAngle(), crossZ, deadBand);
+
+    if (turn == 0.0f)
+    {
+        return false;
+    }
+
+    const auto& dynType = static_cast<MCGroundVehicleDynamicsType&>(*TypeAs<MCGroundVehicleType>().DynamicsType);
+    controlData.Throttle = 0;
+    controlData.Rotate = MCTurnControl(turn, static_cast<float>(dynType.MaxVehiclePivotRate) * FrameLength);
+    controlData.Pivot = 1;
+    TurnTurretToHost(controlData);
+    return true;
+}
+
+auto MCGroundVehicle::TurnTurretToHost(MCGroundVehicleControlData& controlData) -> bool
+{
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+
+    if (!HasHostFacing || multiplayer == nullptr || !multiplayer->CooperativeCampaign || multiplayer->IsServer)
+    {
+        return false;
+    }
+
+    // The turret's angle is from the body, and a positive control raises it.
+    const float difference = MCWrapDegrees(HostTurretAngle - TurretRotation);
+    if (difference > 2.0f || difference < -2.0f)
+    {
+        const auto& dynType = static_cast<MCGroundVehicleDynamicsType&>(*TypeAs<MCGroundVehicleType>().DynamicsType);
+        controlData.TurretRotate =
+            MCTurnControl(difference, static_cast<float>(dynType.MaxTurretYawRate) * FrameLength);
+    }
+
+    return true;
 }
 
 auto MCGroundVehicle::BuildStatusChunk() -> int32_t
@@ -300,6 +367,12 @@ auto MCGroundVehicle::BuildMoveChunk() -> int32_t
 {
     MoveChunk.Reset();
 
+    // Multiplayer rosters also include movers that the mission script creates later. They have no map position yet.
+    if (GetObjPosition() == nullptr)
+    {
+        return 0;
+    }
+
     if (Pilot.lock() != nullptr)
     {
         Pilot.lock()->GetMovePath();
@@ -336,6 +409,19 @@ auto MCGroundVehicle::BuildMoveChunk() -> int32_t
 auto MCGroundVehicle::HandleMoveChunk(uint32_t chunk) -> int32_t
 {
     MoveChunk.Reset();
+
+    // The server keeps script-created movers in the shared roster before they exist on the map.
+    if (GetObjPosition() == nullptr)
+    {
+        return 0;
+    }
+
+    // The server's word for a mover it has not put on the map yet is 0, which would warp this copy to the corner.
+    if (IgnoreEmptyMoveChunk(*this, chunk))
+    {
+        return 0;
+    }
+
     MoveChunk.Data = chunk;
 
     // Steps off the map, from the server's message, are ignored.

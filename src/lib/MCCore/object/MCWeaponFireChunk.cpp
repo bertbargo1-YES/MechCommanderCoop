@@ -129,6 +129,19 @@ auto MCWeaponFireChunk::Pack() -> void
     uint32_t packed;
     bool packTarget = true;
 
+    if (TargetType == 0 && MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+    {
+        // The campaign wire uses a 64-bit event so 7-bit roster indexes fit alongside missile counts and hit data.
+        Data = static_cast<uint64_t>(TargetType) | (static_cast<uint64_t>(WeaponIndex & 0x1f) << 2) |
+               (static_cast<uint64_t>(Hit != 0) << 7) |
+               (static_cast<uint64_t>(NumAntiMissileShots & 0xf) << 8) |
+               (static_cast<uint64_t>(NumMissilesPastAms & 0xf) << 12) |
+               (static_cast<uint64_t>(NumMissiles & 0xf) << 16) |
+               (static_cast<uint64_t>(TargetId & MCMPCampaignMoverRoster::IndexMask) << 20) |
+               (static_cast<uint64_t>(HitLocation + 2) << 27) | (static_cast<uint64_t>(EntryAngle & 3) << 31);
+        return;
+    }
+
     switch (TargetType)
     {
         case 0:
@@ -204,11 +217,11 @@ auto MCWeaponFireChunk::Pack() -> void
 
 auto MCWeaponFireChunk::Unpack(MCBigGameObject& attacker) -> void
 {
-    const uint32_t packed = Data;
+    const uint64_t packed = Data;
     WeaponIndex = static_cast<uint8_t>((packed >> 2) & 0x1f);
     TargetType = static_cast<int8_t>(packed & 3);
     Hit = static_cast<int32_t>((packed >> 7) & 1);
-    uint32_t rest = packed >> 8;
+    uint64_t rest = packed >> 8;
 
     int missileWeapon = 0;
 
@@ -226,6 +239,20 @@ auto MCWeaponFireChunk::Unpack(MCBigGameObject& attacker) -> void
     else if (attacker.ObjectClass == MCObjectClass::Turret)
     {
         missileWeapon = static_cast<MCTurret&>(attacker).IsWeaponMissile();
+    }
+
+    if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign && (packed & 3) == 0)
+    {
+        WeaponIndex = static_cast<uint8_t>((packed >> 2) & 0x1f);
+        TargetType = 0;
+        Hit = static_cast<int32_t>((packed >> 7) & 1);
+        NumAntiMissileShots = static_cast<int8_t>((packed >> 8) & 0xf);
+        NumMissilesPastAms = static_cast<int8_t>((packed >> 12) & 0xf);
+        NumMissiles = static_cast<int8_t>((packed >> 16) & 0xf);
+        TargetId = static_cast<int32_t>((packed >> 20) & MCMPCampaignMoverRoster::IndexMask);
+        HitLocation = static_cast<int8_t>(((packed >> 27) & 0xf) - 2);
+        EntryAngle = static_cast<int8_t>((packed >> 31) & 3);
+        return;
     }
 
     const uint8_t low = static_cast<uint8_t>(packed >> 8);

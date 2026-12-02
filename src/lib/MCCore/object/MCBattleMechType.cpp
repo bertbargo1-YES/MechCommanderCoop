@@ -11,6 +11,7 @@
 #include "lib/MCFile.h"
 #include "lib/MCFitIniFile.h"
 #include "lib/MCPacketFile.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCGamePaths.h"
 #include "main/MCMissionGlobals.h"
 #include "mission/MCScenario.h"
@@ -558,14 +559,22 @@ auto MCBattleMechType::HandleDestruction(MCGameObject& collidee, uint32_t collid
 
     mech.DeathTimer = 0.8f;
 
-    if (mech.Withdrawing != 0)
+    // In a co-op campaign a mech counts as withdrawn only if it reached its exit (zone, extraction point or the map
+    // edge); one that is destroyed anywhere else counts as destroyed whatever its withdraw flag says.
+    const bool withdrawn = MCCoopWithdrawal::CountsAsWithdrawn(
+        MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign, mech.Withdrawing != 0, mech.ExitReached);
+
+    if (withdrawn)
     {
         mech.GetPilot()->HandleAlarm(MCPilotAlarmType::VehicleWithdrawn, 0);
+        // Co-op host: the guests' copies run no brain and have no Withdraw order, so they are told.
+        mech.ReportNetWithdrawal();
         TacticalInterface()->RemoveMech(mech.PartId);
         return 1;
     }
 
     mech.GetPilot()->HandleAlarm(MCPilotAlarmType::VehicleDestroyed, colliderId);
+    const int32_t statusBefore = mech.Status;
     mech.Status = 2;
     mech.LyingDead = false;
     mech.DeathExplosionDone = false;
@@ -579,6 +588,18 @@ auto MCBattleMechType::HandleDestruction(MCGameObject& collidee, uint32_t collid
     {
         FriendlyDestroyed = 1;
         return 1;
+    }
+
+    // Co-op: an enemy mech the host had already disabled (and so offered as salvage to every client) that is now
+    // destroyed is no longer salvage on the host (UpdateSalvage drops it). Guests only drop a salvage pin on an
+    // explicit host update, so say so, or they keep listing a wreck the host has blown apart.
+    if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        statusBefore != 0 && multiplayer != nullptr && multiplayer->CooperativeCampaign && multiplayer->IsHost)
+    {
+        const int sendResult = multiplayer->SendCampaignMechSalvage(mech);
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCBattleMechType: disabled enemy mech destroyed part={} statusBefore={} sendResult={}", mech.PartId,
+            statusBefore, sendResult));
     }
 
     EnemyDestroyed = 1;
@@ -711,6 +732,14 @@ auto MCBattleMechType::LoadHotSpots(MCFitIniFile& mechFile) -> int32_t
 
     LayOutHotSpotPackets(packets);
 
+    // Port fix (FixBadHotSpotData): a repaired copy for the appearances with known bad retail hot spots.
+    RepairedHotSpotPackets = HotSpotPackets;
+
+    if (RepairHotSpots(*hotSpotFileName, NumFramesPerHotSpot, NumWeapons + NumOthers, RepairedHotSpotPackets) == 0)
+    {
+        RepairedHotSpotPackets.clear();
+    }
+
     // The jump jets' offsets: (x, y, z) per frame of the jump gesture, for each jet. Whole frames only: two retail
     // files (bw.jmp, ml.jmp) end in a few stray bytes.
     std::vector<uint8_t> jumpBytes(jumpFile.FileSize(), 0);
@@ -754,6 +783,132 @@ auto MCBattleMechType::JumpJetOffset(int32_t jet, int32_t frame) const -> MCVect
     const size_t frameIndex = std::min(static_cast<size_t>(std::max(frame, 0)), framesPerJet - 1);
     const size_t first = (framesPerJet * jetIndex + frameIndex) * 3;
     return {JumpData[first], JumpData[first + 1], JumpData[first + 2]};
+}
+
+namespace
+{
+    /// <summary>A run of known bad hot spot frames in a retail appearance, and where its replacement is read.</summary>
+    struct MCHotSpotRepair
+    {
+        /// <summary>The appearance's hot spot file name (the mech file's "HotSpotFileName").</summary>
+        std::string_view File;
+        /// <summary>The bad hot spot packet (<c>MCMechActor::GetHotSpotIndex</c> of the gesture).</summary>
+        uint32_t Packet = 0;
+        /// <summary>The bad hot spot.</summary>
+        uint32_t HotSpot = 0;
+        /// <summary>The bad frame, or -1 for every frame of the packet.</summary>
+        int32_t Frame = -1;
+        /// <summary>The packet the replacement is read from (the same hot spot).</summary>
+        uint32_t SourcePacket = 0;
+        /// <summary>The frame the replacement is read from, or -1 for the frame at the same point of the cycle.</summary>
+        int32_t SourceFrame = -1;
+    };
+
+    /// <summary>
+    /// The bad hot spots measured in the retail SHAPES.FST (2026-11-22/23). Heights are
+    /// world units (the file's values × 20). The Thor's run packet (5; gesture 7) holds both arms at 158.7 to 166.5
+    /// and both legs (also weapons 7 and 8) at 92.1 to 169.4, the arms on the same side; its walk packet (2; gesture
+    /// 4) has the arms at 35.6 to 41.1, one on each side, and the legs at 23.7 to 35.3. No other mech's weapon hot
+    /// spot reaches past 56 units or above 89. The Hollander's packet 8 holds hot spot 2 at 3.1e11 in frame 1.
+    /// </summary>
+    constexpr std::array<MCHotSpotRepair, 5> HotSpotRepairs = {{
+        {"th", 5, 0, -1, 2, -1},
+        {"th", 5, 1, -1, 2, -1},
+        {"th", 5, 7, -1, 2, -1},
+        {"th", 5, 8, -1, 2, -1},
+        {"hl", 8, 2, 1, 8, 0},
+    }};
+} // namespace
+
+auto MCBattleMechType::RepairHotSpots(std::string_view hotSpotFileName, std::span<const uint32_t> framesPerPacket,
+                                      uint32_t hotSpotsPerFrame, std::vector<std::vector<float>>& packets) -> int32_t
+{
+    // A single frame is wild past this many file units from the mech (200,000 world units).
+    constexpr float WildOffset = 10000.0f;
+
+    // Where (packet, hot spot, frame)'s x, y, z are: after the packet's three leading floats, frames × hot spots × 3.
+    const auto point = [&](uint32_t packet, uint32_t hotSpot, uint32_t frame) -> float*
+    {
+        if (packet >= packets.size() || packet >= framesPerPacket.size() || hotSpot >= hotSpotsPerFrame ||
+            frame >= framesPerPacket[packet])
+        {
+            return nullptr;
+        }
+
+        const size_t index = 3 + (static_cast<size_t>(framesPerPacket[packet]) * hotSpot + frame) * 3;
+        return index + 3 <= packets[packet].size() ? &packets[packet][index] : nullptr;
+    };
+
+    // The highest a hot spot stands over a packet's frames; empty when the packet has none of it.
+    const auto highest = [&](uint32_t packet, uint32_t hotSpot) -> std::optional<float>
+    {
+        std::optional<float> top;
+
+        for (uint32_t frame = 0; packet < framesPerPacket.size() && frame < framesPerPacket[packet]; frame++)
+        {
+            const float* at = point(packet, hotSpot, frame);
+
+            if (at == nullptr || !std::isfinite(at[2]))
+            {
+                return std::nullopt;
+            }
+
+            top = top.has_value() ? std::max(*top, at[2]) : at[2];
+        }
+
+        return top;
+    };
+
+    const auto wild = [](float value) { return !std::isfinite(value) || std::fabs(value) > WildOffset; };
+    int32_t replaced = 0;
+
+    for (const MCHotSpotRepair& repair : HotSpotRepairs)
+    {
+        if (!MCIEquals(repair.File, hotSpotFileName))
+        {
+            continue;
+        }
+
+        if (repair.Frame < 0)
+        {
+            // Every frame, only while the packet stands more than twice as high as the source packet.
+            const std::optional<float> bad = highest(repair.Packet, repair.HotSpot);
+            const std::optional<float> good = highest(repair.SourcePacket, repair.HotSpot);
+
+            if (!bad.has_value() || !good.has_value() || *good <= 0.0f || *bad <= *good * 2.0f)
+            {
+                continue;
+            }
+
+            const uint32_t frames = framesPerPacket[repair.Packet];
+            const uint32_t sourceFrames = framesPerPacket[repair.SourcePacket];
+
+            for (uint32_t frame = 0; frame < frames; frame++)
+            {
+                float* to = point(repair.Packet, repair.HotSpot, frame);
+                const float* from = point(repair.SourcePacket, repair.HotSpot, frame * sourceFrames / frames);
+
+                if (to != nullptr && from != nullptr)
+                {
+                    std::copy_n(from, 3, to);
+                    replaced++;
+                }
+            }
+        }
+        else
+        {
+            float* to = point(repair.Packet, repair.HotSpot, static_cast<uint32_t>(repair.Frame));
+            const float* from = point(repair.SourcePacket, repair.HotSpot, static_cast<uint32_t>(repair.SourceFrame));
+
+            if (to != nullptr && from != nullptr && (wild(to[0]) || wild(to[1]) || wild(to[2])))
+            {
+                std::copy_n(from, 3, to);
+                replaced++;
+            }
+        }
+    }
+
+    return replaced;
 }
 
 auto MCBattleMechType::LayOutHotSpotPackets(const std::vector<std::vector<uint8_t>>& packets) -> void

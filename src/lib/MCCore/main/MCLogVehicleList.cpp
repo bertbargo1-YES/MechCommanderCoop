@@ -100,6 +100,10 @@ auto MCLogVehicleList::AddVehicle(MCFitIniFile& file, bool required, bool sorted
     vehicle->Assigned = file.Read<bool>("Assigned").value_or(false);
     vehicle->Deployed = file.Read<bool>("Deployed").value_or(false);
     vehicle->Required = file.Read<bool>("Required").value_or(false);
+    vehicle->CooperativeOwnerSlot = file.Read<uint32_t>("CoopOwnerSlot").value_or(0xffffffffU);
+    vehicle->CooperativeMechID = file.Read<uint32_t>("CoopMechID").value_or(0);
+    // A campaign pilot's index (as a mech's "Pilot"); older saves have none.
+    vehicle->PilotIndex = file.Read<int32_t>("Pilot").value_or(-1);
     vehicle->DescIndex = -1;
     ReadEntry(file, "DescIndex", vehicle->DescIndex);
     vehicle->LoadDescription(vehicle->DescIndex);
@@ -167,6 +171,10 @@ auto MCLogVehicleList::AddVehicle(MCFitIniFile& file, bool required, bool sorted
         check(ReadEntry(file, "CurInternalStructure", vehicle->CurInternalStructure[location]), "27");
         check(ReadEntry(file, "MaxArmorPoints", vehicle->MaxArmorPoints[location]), "28");
         check(ReadEntry(file, "CurArmorPoints", vehicle->CurArmorPoints[location]), "29");
+        // Port: the undamaged internal structure; a profile or save without it counts as undamaged.
+        vehicle->MaxInternalStructure[location] = std::max(
+            vehicle->CurInternalStructure[location],
+            file.Read<uint8_t>("MaxInternalStructure").value_or(vehicle->CurInternalStructure[location]));
     }
 
     vehicle->NotMineYet = false;
@@ -199,6 +207,58 @@ auto MCLogVehicleList::AddVehicle(MCFitIniFile& file, bool required, bool sorted
     }
 
     return *Vehicles.insert(position, std::move(vehicle));
+}
+
+auto MCLogVehicleList::ApplyCooperativeProfile(int32_t index, MCFitIniFile& file, bool allowIdentityChange) -> bool
+{
+    std::shared_ptr<MCLogVehicle> target;
+    if (GetVehicleInfo(index, target) != 0 || target == nullptr)
+    {
+        return false;
+    }
+
+    MCLogVehicleList parsedList;
+    std::shared_ptr<MCLogVehicle> source = parsedList.AddVehicle(file, false, false, false);
+    if (source == nullptr ||
+        (!allowIdentityChange &&
+         (source->Chassis != target->Chassis || source->NameIndex != target->NameIndex ||
+          source->CooperativeOwnerSlot != target->CooperativeOwnerSlot)))
+    {
+        return false;
+    }
+
+    if (allowIdentityChange)
+    {
+        // The host's profile is authoritative for this shared-force index, including salvage that replaces a local
+        // result-packet vehicle with another campaign vehicle.
+        target->FileName = std::move(source->FileName);
+        target->NameIndex = source->NameIndex;
+        target->CurTonnage = source->CurTonnage;
+        target->Status = source->Status;
+        target->Chassis = source->Chassis;
+        target->IconName = std::move(source->IconName);
+        target->DescIndex = source->DescIndex;
+        target->Description = std::move(source->Description);
+        target->Required = source->Required;
+    }
+    target->Crew = std::move(source->Crew);
+    target->MaxMoveSpeed = source->MaxMoveSpeed;
+    target->CurInternalStructure = source->CurInternalStructure;
+    target->MaxInternalStructure = source->MaxInternalStructure;
+    target->MaxArmorPoints = source->MaxArmorPoints;
+    target->CurArmorPoints = source->CurArmorPoints;
+    target->VehicleResourcePoints = source->VehicleResourcePoints;
+    target->BaseVehicleResourcePoints = source->BaseVehicleResourcePoints;
+    target->EngineTonnage = source->EngineTonnage;
+    target->EngineRating = source->EngineRating;
+    target->ArmorType = source->ArmorType;
+    target->ArmorTonnage = source->ArmorTonnage;
+    target->ResourcePoints = source->ResourcePoints;
+    target->BaseResourcePoints = source->BaseResourcePoints;
+    target->CooperativeOwnerSlot = source->CooperativeOwnerSlot;
+    target->Inventory = std::move(source->Inventory);
+    target->CalcVehicleCost();
+    return true;
 }
 
 auto MCLogVehicleList::RemoveVehicle(int32_t index) -> int32_t

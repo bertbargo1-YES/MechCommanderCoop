@@ -15,6 +15,7 @@
 #include "lib/MCFatal.h"
 #include "lib/MCFile.h"
 #include "lib/MCPacketFile.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCGamePaths.h"
 #include "logistics/MCMissionLogisticsBridge.h"
 #include "main/MCGameContext.h"
@@ -39,6 +40,57 @@ namespace
     {
         std::expected<std::unique_ptr<MCGuiFont>, std::string> font = MCGuiFont::Create(fileName);
         return font ? std::shared_ptr<MCGuiFont>(std::move(*font)) : std::make_shared<MCGuiFont>();
+    }
+
+    /// <summary>The longest a frame counts for (the original's clamp in <see cref="MCGuiSystem::Run"/>).</summary>
+    constexpr double LongestCountedFrame = 0.25;
+
+    /// <summary>
+    /// Port (co-op diagnostic): the mission time this machine lost to frames longer than a frame may count for. Each
+    /// such frame moves the mission on by 0.25 s whatever it really took, so a machine that stalls (a minimized or
+    /// covered window, a switch between window and full screen) plays its mission that much behind the others. Says
+    /// so in the log, at most once every two seconds, with the total since the mission's first long frame.
+    /// </summary>
+    void NoteFrameLength(double seconds)
+    {
+        static double lostSinceReport = 0.0;
+        static double longestSinceReport = 0.0;
+        static double lostTotal = 0.0;
+        static int32_t framesSinceReport = 0;
+        static uint32_t lastReport = 0;
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+
+        if (multiplayer == nullptr || !multiplayer->CooperativeCampaign || !multiplayer->InMission)
+        {
+            lostSinceReport = 0.0;
+            longestSinceReport = 0.0;
+            lostTotal = 0.0;
+            framesSinceReport = 0;
+            return;
+        }
+
+        if (seconds > LongestCountedFrame)
+        {
+            lostSinceReport += seconds - LongestCountedFrame;
+            lostTotal += seconds - LongestCountedFrame;
+            longestSinceReport = std::max(longestSinceReport, seconds);
+            framesSinceReport++;
+        }
+
+        const uint32_t now = MCPort::Milliseconds();
+
+        if (framesSinceReport == 0 || now - lastReport < 2000)
+        {
+            return;
+        }
+
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP_FRAME;event=long;role={};frames={};longest={:.2f};lost={:.2f};lostThisMission={:.2f}",
+            multiplayer->IsHost ? "host" : "guest", framesSinceReport, longestSinceReport, lostSinceReport, lostTotal));
+        lastReport = now;
+        lostSinceReport = 0.0;
+        longestSinceReport = 0.0;
+        framesSinceReport = 0;
     }
 }
 
@@ -236,6 +288,12 @@ auto MCGuiSystem::Start(std::string_view commandLine, int16_t screenWidth, int16
     _Callbacks.clear();
     ParseCommandLine(commandLine);
 
+    if (LobbyLaunchArgs.Active)
+    {
+        AppName += LobbyLaunchArgs.IsHost ? " - Host" : " - Guest";
+        WindowTitle = AppName;
+    }
+
     // The window is the display's, made by OpenDisplay below; the original made it here. Messages reach WindowProc
     // through the platform layer.
     MCInput::SetWindowProc(WindowProc);
@@ -414,6 +472,9 @@ auto MCGuiSystem::Run() -> void
     UpdateDisplay(false, false, 0, false, 0);
     bool quit = false;
 
+    // Port (diagnostic): the log says when this loop stops finishing frames, and in which part (MCLoop lines).
+    MCFrameLog::StartStallWatch();
+
     do
     {
         PerfStartTime = MCPort::PerformanceCounter();
@@ -447,7 +508,20 @@ auto MCGuiSystem::Run() -> void
         }
         else if (!quit)
         {
-            MCInput::WaitMessage(-1);
+            // A wait the game means: no stall to the stall watch.
+            MCFrameLog::Scope idle("idle: the window is inactive");
+
+            if (MultiPlayer() != nullptr)
+            {
+                // Keep lobby discovery and joins alive while this game window is inactive. The UI and simulation
+                // remain paused, but the transport must still accept connections from other local windows/peers.
+                MultiPlayer()->PumpNetworkTransport();
+                MCInput::WaitMessage(50);
+            }
+            else
+            {
+                MCInput::WaitMessage(-1);
+            }
         }
         else
         {
@@ -475,6 +549,8 @@ auto MCGuiSystem::Run() -> void
 
         const double countsLow = static_cast<double>(static_cast<uint32_t>(CountsPerSecond));
         FrameLength = static_cast<float>(elapsed / countsLow);
+        // The frame's real length for the diagnostic: `elapsed` reads 2^32 counts too long at a carry (OB-062).
+        NoteFrameLength(static_cast<double>(PerfStopTime - PerfStartTime) / static_cast<double>(CountsPerSecond));
         FrameRate = static_cast<float>(
             (static_cast<double>(static_cast<int32_t>(static_cast<uint64_t>(CountsPerSecond) >> 32)) * 4294967296.0 +
              countsLow) /
@@ -502,6 +578,8 @@ auto MCGuiSystem::Run() -> void
             }
         }
     } while (!quit);
+
+    MCFrameLog::StopStallWatch();
 }
 
 auto MCGuiSystem::AddCallback(std::weak_ptr<MCGuiCallback> callback) -> int32_t
@@ -660,6 +738,14 @@ auto MCGuiSystem::SetCurrentCursor(MCCursorType cursor) -> void
     if (CursorHidden)
     {
         return;
+    }
+
+    // A unit hand-over armed with Ctrl+Alt+F1/F2/F3 in a co-op mission makes the cursor a star (red 1, blue 2, green 3,
+    // by the player the unit goes to) until the next unit is clicked. (The stars are only system cursors; the drawn
+    // one keeps the usual shapes.)
+    if (GSoftwareCursor == 0 && TacticalInterface() != nullptr && TacticalInterface()->HandOverArmed >= 0)
+    {
+        cursor = static_cast<MCCursorType>(MCHandOverCursorShape + std::min(TacticalInterface()->HandOverArmed, 2));
     }
 
     CurrentCursor = cursor;

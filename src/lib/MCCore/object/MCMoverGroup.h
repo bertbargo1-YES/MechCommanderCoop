@@ -76,6 +76,11 @@ public:
     void HandleMateFiredWeapon(uint32_t mateId);
     /// <summary>Member <paramref name="index"/>.</summary>
     std::shared_ptr<MCMover> GetMover(int32_t index) const;
+    /// <summary>Member <paramref name="index"/>, or null when the group has no such slot.</summary>
+    std::shared_ptr<MCMover> GetMoverIfPresent(int32_t index) const
+    {
+        return index >= 0 && index < NumMovers() ? GetMover(index) : nullptr;
+    }
     /// <summary>Members.</summary>
     int32_t NumMovers() const { return static_cast<int32_t>(Movers.size()); }
 

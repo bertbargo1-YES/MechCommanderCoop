@@ -37,6 +37,12 @@ public:
     /// <summary>Whether the flag at (<paramref name="r"/>, <paramref name="c"/>) is set (false outside the grid).</summary>
     bool GetFlag(uint32_t r, uint32_t c) const;
 
+    /// <summary>How many flags of the grid are set.</summary>
+    uint32_t CountSet() const;
+
+    /// <summary>A checksum (FNV-1a) of the grid's flags, to compare two machines' grids in one glance.</summary>
+    uint32_t Checksum() const;
+
     /// <summary>The number of rows.</summary>
     uint32_t Rows() const { return _Rows; }
 

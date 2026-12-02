@@ -18,6 +18,8 @@ extern float DamageRateFrequency;
 extern float MaxVisualRadius;
 /// <summary>Fire range selectors 0..2 of Mover::getFireRange, in meters (short 250, medium 500, long 1000).</summary>
 extern float WeaponRange[3];
+/// <summary>Port addition: set while the show-ranges key is held; the selected movers then draw their range rings.</summary>
+extern bool ShowWeaponRanges;
 /// <summary>Mover::getFireRange(-4) (75).</summary>
 extern float DefaultAttackRange;
 /// <summary>"NumRangeRatings" (31): range steps a weapon is rated at (calcWeaponRangeRatings).</summary>

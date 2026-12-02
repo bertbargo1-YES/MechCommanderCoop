@@ -2,6 +2,7 @@
 #include "gui/MCHardwareCursor.h"
 #include "gui/MCGuiSystem.h"
 #include "gui/MCUpdateDisplay.h"
+#include "color/MCPalette.h"
 #include "platform/MCInput.h"
 #include "vfx/MCVfxFunctions.h"
 
@@ -90,6 +91,117 @@ MCCursorImage MCCursorImageFromPane(const MCPane& pane, int32_t hotX, int32_t ho
     return image;
 }
 
+MCCursorImage MCStarCursorImage(uint8_t fillIndex, uint8_t outlineIndex, uint8_t digitIndex, int32_t digit)
+{
+    constexpr int32_t size = 27;
+    constexpr int32_t center = 13;
+    constexpr float outerRadius = 11.5f;
+    constexpr float innerRadius = 4.6f;
+    constexpr float pi = 3.14159265f;
+
+    // The star's ten corners, alternating tip and notch, the first tip straight up.
+    std::array<std::array<float, 2>, 10> corners{};
+
+    for (size_t corner = 0; corner < corners.size(); ++corner)
+    {
+        const float angle = -pi / 2.0f + static_cast<float>(corner) * pi / 5.0f;
+        const float radius = corner % 2 == 0 ? outerRadius : innerRadius;
+        corners[corner] = {std::cos(angle) * radius, std::sin(angle) * radius};
+    }
+
+    // Whether (x, y), measured from the middle, is inside the star (even-odd rule).
+    const auto inside = [&corners](float x, float y)
+    {
+        bool in = false;
+
+        for (size_t corner = 0, previous = corners.size() - 1; corner < corners.size(); previous = corner++)
+        {
+            const auto& a = corners[corner];
+            const auto& b = corners[previous];
+
+            if ((a[1] > y) != (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0])
+            {
+                in = !in;
+            }
+        }
+
+        return in;
+    };
+
+    std::array<bool, size * size> star{};
+
+    for (int32_t y = 0; y < size; ++y)
+    {
+        for (int32_t x = 0; x < size; ++x)
+        {
+            star[static_cast<size_t>(y * size + x)] =
+                inside(static_cast<float>(x - center), static_cast<float>(y - center));
+        }
+    }
+
+    MCCursorImage image = MCCursorImage::Blank(size, size, center, center);
+
+    for (int32_t y = 0; y < size; ++y)
+    {
+        for (int32_t x = 0; x < size; ++x)
+        {
+            const auto at = static_cast<size_t>(y * size + x);
+
+            if (star[at])
+            {
+                image.Pixels[at] = fillIndex;
+                image.Opaque[at] = 1;
+                continue;
+            }
+
+            // The ring: a pixel outside the star that touches it.
+            bool touches = false;
+
+            for (int32_t dy = -1; dy <= 1 && !touches; ++dy)
+            {
+                for (int32_t dx = -1; dx <= 1 && !touches; ++dx)
+                {
+                    const int32_t nx = x + dx;
+                    const int32_t ny = y + dy;
+                    touches = nx >= 0 && ny >= 0 && nx < size && ny < size &&
+                              star[static_cast<size_t>(ny * size + nx)];
+                }
+            }
+
+            if (touches)
+            {
+                image.Pixels[at] = outlineIndex;
+                image.Opaque[at] = 1;
+            }
+        }
+    }
+
+    // The number in the middle: a 3 x 5 digit, a bit per pixel (top row first, the left pixel the highest bit).
+    constexpr std::array<std::array<uint8_t, 5>, 3> digits = {{
+        {0b010, 0b110, 0b010, 0b010, 0b111},
+        {0b111, 0b001, 0b111, 0b100, 0b111},
+        {0b111, 0b001, 0b111, 0b001, 0b111},
+    }};
+
+    if (digit >= 1 && digit <= static_cast<int32_t>(digits.size()))
+    {
+        for (int32_t row = 0; row < 5; ++row)
+        {
+            for (int32_t column = 0; column < 3; ++column)
+            {
+                if ((digits[static_cast<size_t>(digit - 1)][static_cast<size_t>(row)] >> (2 - column) & 1) != 0)
+                {
+                    const auto at = static_cast<size_t>((center - 2 + row) * size + (center - 1 + column));
+                    image.Pixels[at] = digitIndex;
+                    image.Opaque[at] = 1;
+                }
+            }
+        }
+    }
+
+    return image;
+}
+
 void MCHardwareCursorPreload(std::span<const MCRegisteredBlock> shapes)
 {
     ShapeImages.assign(128, {});
@@ -100,6 +212,43 @@ void MCHardwareCursorPreload(std::span<const MCRegisteredBlock> shapes)
         {
             ShapeImages[shape] = MCCursorImageFromShape(shapes[shape].Bytes(), 0);
         }
+    }
+
+    // The hand-over stars, one per co-op player: red 1, blue 2, green 3, each with a dark ring and a white number. The
+    // game's palette entries nearest these colours are used (6 bits per channel).
+    const auto nearest = [](int32_t r, int32_t g, int32_t b)
+    {
+        int32_t best = 0;
+        int32_t bestDistance = std::numeric_limits<int32_t>::max();
+        const std::span<MCVfxRgb, MCPalette::ColorCount> colors = GamePalette().Colors();
+
+        for (int32_t index = 0; index < MCPalette::ColorCount; ++index)
+        {
+            const MCVfxRgb color = colors[static_cast<size_t>(index)];
+            const int32_t dr = color.R - r;
+            const int32_t dg = color.G - g;
+            const int32_t db = color.B - b;
+            const int32_t distance = dr * dr + dg * dg + db * db;
+
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                best = index;
+            }
+        }
+
+        return static_cast<uint8_t>(best);
+    };
+
+    const uint8_t ring = nearest(6, 4, 2);
+    const uint8_t white = nearest(63, 63, 63);
+    const std::array<std::array<int32_t, 3>, 3> starColors = {{{60, 5, 5}, {10, 22, 63}, {6, 50, 10}}};
+
+    for (int32_t player = 0; player < 3; ++player)
+    {
+        const std::array<int32_t, 3>& color = starColors[static_cast<size_t>(player)];
+        ShapeImages[static_cast<size_t>(MCHandOverCursorShape + player)] =
+            MCStarCursorImage(nearest(color[0], color[1], color[2]), ring, white, player + 1);
     }
 
     MCCursor::Preload(ShapeImages);

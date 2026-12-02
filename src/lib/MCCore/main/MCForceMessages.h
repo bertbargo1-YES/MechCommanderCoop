@@ -21,6 +21,10 @@ struct MCDeployForce
     uint8_t NameIndex = 0;
     /// <summary>The pilot's name index (0xff for a vehicle).</summary>
     uint8_t PilotNameIndex = 0xff;
+    /// <summary>True when the name-index bytes carry an index into the shared campaign force list.</summary>
+    bool CampaignUnit = false;
+    /// <summary>The zero-based campaign force index, mechs first then vehicles, when CampaignUnit is true.</summary>
+    uint16_t CampaignUnitIndex = 0;
     /// <summary>The master id of each component copy.</summary>
     std::vector<uint8_t> Items;
 };

@@ -50,6 +50,7 @@
 #include "object/MCWeaponChunkDebug.h"
 #include "object/MCWeaponShotInfo.h"
 #include "object/MCMoverMath.h"
+#include "main/MCCoopDiagnostics.h"
 
 auto MCGroundVehicle::CanMove() -> int
 {
@@ -233,6 +234,10 @@ auto MCGroundVehicle::MineCheck() -> void
         }
     }
 
+    // Port (co-op): the lance's own record, which the enemy plans around in place of the side's (MCMineKnowledgeFor).
+    GameMap().LanceMines.NoteHit(MCMineLanceOfPart(PartId), ObjPosition.lock()->TileR, ObjPosition.lock()->TileC,
+                                 GameMap().Height, GameMap().Width);
+
     int32_t chunkResult = 0;
 
     if (MineSweeper != 0)
@@ -298,6 +303,17 @@ auto MCGroundVehicle::MineCheck() -> void
 
     if (MultiPlayer() != nullptr)
     {
+        // Diagnostic (co-op): who drove onto the mine, and how well its side now knows the tile (1 to 3).
+        if (MultiPlayer()->CooperativeCampaign)
+        {
+            LogCooperativeCampaignDiagnostic(
+                std::format("MCMP_MINE;event=hit;t={:.1f};part={};alignment={};tile=({},{});sideKnown={};lance={};"
+                            "lanceKnown={};sweeper={}",
+                            ScenarioTime, PartId, GetAlignment(), tileR, tileC,
+                            (here.Overlay >> (GetAlignment() == -1 ? 25 : 27)) & 3, MCMineLanceOfPart(PartId),
+                            GameMap().LanceMines.Known(MCMineLanceOfPart(PartId), tileR, tileC), chunkResult == 1));
+        }
+
         MultiPlayer()->AddMineChunk(tileR * 3 + ObjPosition.lock()->CellR, tileC * 3 + ObjPosition.lock()->CellC,
                                     Alignment != -1 ? 1 : 0, 3, chunkResult);
     }

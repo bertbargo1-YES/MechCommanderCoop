@@ -171,6 +171,15 @@ TEST_CASE("iface: the parser orders twelve movers and, as the original, three la
     CHECK(parser.GroupSubjects.empty());
 }
 
+TEST_CASE("mover group: a missing legacy member slot resolves to null")
+{
+    const MCMoverGroup shortGroup(1);
+
+    CHECK(shortGroup.GetMoverIfPresent(-1) == nullptr);
+    CHECK(shortGroup.GetMoverIfPresent(0) == nullptr);
+    CHECK(shortGroup.GetMoverIfPresent(2) == nullptr);
+}
+
 TEST_CASE("iface: movers rank nearest first; equal distances keep the original qsort's order")
 {
     CHECK((RankByDistance(std::vector<float>{5.0f, 1.0f, 3.0f}) == std::vector<size_t>{1, 2, 0}));
@@ -183,6 +192,22 @@ TEST_CASE("iface: movers rank nearest first; equal distances keep the original q
     const float missing = std::bit_cast<float>(0x7f7fc99eu);
     CHECK((RankByDistance(std::vector<float>{missing, 10.0f, 4.0f}) == std::vector<size_t>{2, 1, 0}));
     CHECK(RankByDistance({}).empty());
+}
+
+/// <summary>The co-op order log names how a move order has its units go (the waypoint keys: walk, run, jump).</summary>
+TEST_CASE("iface: an order's gait in the log is walk, run or jump, and none for an order that is not a move")
+{
+    MCTacticalOrder order;
+    order.Reset(MCOrderOrigin::Player, MCTacticalOrderCode::MoveToPoint, 0);
+    CHECK(MCOrderGait(order) == "walk");
+    order.MoveParams.WayPath.Mode[0] = 1;
+    CHECK(MCOrderGait(order) == "run");
+
+    order.Reset(MCOrderOrigin::Player, MCTacticalOrderCode::JumpToPoint, 0);
+    CHECK(MCOrderGait(order) == "jump");
+
+    order.Reset(MCOrderOrigin::Player, MCTacticalOrderCode::AttackObject, 0);
+    CHECK(MCOrderGait(order) == "-");
 }
 
 TEST_CASE("iface: the aimed shots aim at the body locations their keys show")

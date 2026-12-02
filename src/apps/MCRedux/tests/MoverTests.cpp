@@ -618,6 +618,226 @@ TEST_CASE_ISOLATED("game: a mech's hits take armor, then internal structure, the
 }
 
 /// <summary>
+/// A guest repeats a truck's rounds from the chunks the host sends (the points each round used, rounded to quarters)
+/// and ends where the host did: a refit truck's repair and an ammo truck's restock, ammunition included. The ammo truck's
+/// rounds were once applied as a full refit on a guest (the flag was read from the damage, which is never negative), so
+/// they repaired armor and left the ammunition short; and a quarter-point rounding could leave any unit a round short.
+/// </summary>
+TEST_CASE_ISOLATED("game: a guest applying a truck's refit chunks ends where the host did, ammunition included")
+{
+    if (!MCTestGame::Available())
+    {
+        return;
+    }
+
+    REQUIRE(MCTestGame::StartMission(1));
+
+    // A mech with a finite supply of some ammunition (9999 rounds is the never-runs-out marker, which no truck fills).
+    const auto finiteAmmo = [](const MCAmmoTally& ammo) { return ammo.StartAmount > 0 && ammo.StartAmount < 9999; };
+    std::shared_ptr<MCBattleMech> mech;
+
+    for (int32_t partId = MCMover::FirstPartId; partId < MCMover::EndPartId && mech == nullptr; partId++)
+    {
+        const std::shared_ptr<MCMover> mover = GetMoverFromPartId(partId);
+
+        if (mover != nullptr && mover->ObjectClass == MCObjectClass::BattleMech && mover->IsDisabled() == 0 &&
+            std::ranges::any_of(mover->AmmoTypeTotal, finiteAmmo))
+        {
+            mech = std::static_pointer_cast<MCBattleMech>(mover);
+        }
+    }
+
+    REQUIRE(mech != nullptr);
+
+    struct State
+    {
+        std::vector<float> Armor;
+        std::vector<float> Structure;
+        std::vector<uint8_t> DamageState;
+        std::vector<int32_t> Ammo;
+
+        bool operator==(const State&) const = default;
+    };
+
+    const auto capture = [&mech]()
+    {
+        State state;
+
+        for (const MCArmorLocation& armor : mech->Armor)
+        {
+            state.Armor.push_back(armor.CurArmor);
+        }
+
+        for (int32_t location = 0; location < mech->NumBodyLocations(); location++)
+        {
+            state.Structure.push_back(mech->BodyAt(location).CurInternalStructure);
+            state.DamageState.push_back(static_cast<uint8_t>(mech->BodyAt(location).DamageState));
+        }
+
+        for (const MCAmmoTally& ammo : mech->AmmoTypeTotal)
+        {
+            state.Ammo.push_back(ammo.CurAmount);
+        }
+
+        return state;
+    };
+    const auto restore = [&mech](const State& state)
+    {
+        for (size_t location = 0; location < state.Armor.size(); location++)
+        {
+            mech->Armor[location].CurArmor = state.Armor[location];
+        }
+
+        for (size_t location = 0; location < state.Structure.size(); location++)
+        {
+            mech->BodyAt(static_cast<int32_t>(location)).CurInternalStructure = state.Structure[location];
+            mech->BodyAt(static_cast<int32_t>(location)).DamageState = state.DamageState[location];
+        }
+
+        for (size_t type = 0; type < state.Ammo.size(); type++)
+        {
+            mech->AmmoTypeTotal[type].CurAmount = state.Ammo[type];
+        }
+    };
+
+    // A mech shot up: armor and structure a little under half, and a few rounds short of every kind of ammunition.
+    for (size_t location = 0; location < mech->Armor.size(); location++)
+    {
+        mech->Armor[location].CurArmor = std::floor(mech->Armor[location].MaxArmor * 0.4f);
+    }
+
+    for (int32_t location = 0; location < mech->NumBodyLocations(); location++)
+    {
+        MCBodyLocation& body = mech->BodyAt(location);
+        body.CurInternalStructure = std::max(1.0f, std::floor(body.MaxInternalStructure * 0.45f));
+        body.DamageState = 1;
+    }
+
+    for (MCAmmoTally& ammo : mech->AmmoTypeTotal)
+    {
+        if (finiteAmmo(ammo))
+        {
+            ammo.CurAmount = ammo.StartAmount - std::max(1, ammo.StartAmount * 37 / 100);
+        }
+    }
+
+    REQUIRE(mech->NeedsRefit(0) != 0);
+    const State damaged = capture();
+
+    // The host's rounds: a truck with plenty of points, until the unit needs nothing more.
+    const auto hostRounds = [&mech](int ammoOnly)
+    {
+        std::vector<float> rounds;
+
+        for (int round = 0; round < 1000; round++)
+        {
+            float used = 0.0f;
+            const int32_t finished = DoRefit(*mech, 1000.0f, used, ammoOnly);
+            rounds.push_back(used);
+
+            if (finished != 0)
+            {
+                break;
+            }
+        }
+
+        return rounds;
+    };
+
+    // What a finished refit left short, for the failure message.
+    const auto describeLeft = [&mech]()
+    {
+        std::string left;
+
+        for (size_t location = 0; location < mech->Armor.size(); location++)
+        {
+            if (mech->Armor[location].CurArmor < static_cast<float>(mech->Armor[location].MaxArmor))
+            {
+                left += std::format(" armor[{}]={}/{}", location, mech->Armor[location].CurArmor,
+                                    mech->Armor[location].MaxArmor);
+            }
+        }
+
+        for (int32_t location = 0; location < mech->NumBodyLocations(); location++)
+        {
+            if (mech->BodyAt(location).CurInternalStructure < static_cast<float>(mech->BodyAt(location).MaxInternalStructure))
+            {
+                left += std::format(" structure[{}]={}/{} state={}", location, mech->BodyAt(location).CurInternalStructure,
+                                    mech->BodyAt(location).MaxInternalStructure,
+                                    static_cast<int>(mech->BodyAt(location).DamageState));
+            }
+        }
+
+        for (const MCAmmoTally& ammo : mech->AmmoTypeTotal)
+        {
+            if (ammo.CurAmount < ammo.StartAmount)
+            {
+                left += std::format(" ammo[{}]={}/{}", ammo.MasterId, ammo.CurAmount, ammo.StartAmount);
+            }
+        }
+
+        return left;
+    };
+
+    // A refit truck: the guest repeats each round, then the finish, and ends exactly where the host did.
+    const std::vector<float> refitRounds = hostRounds(0);
+    const State refitHost = capture();
+    MCTest::Scope refitScope(std::format("host finished after {} rounds, still short:{}", refitRounds.size(), describeLeft()));
+    CHECK(!RefitWorkLeft(*mech, false));
+    restore(damaged);
+
+    for (const float used : refitRounds)
+    {
+        ApplyRefitChunk(*mech, RefitTruckBurnCause, used);
+    }
+
+    // The rounds alone leave the guest short: each is rounded to quarter points, so its armor and structure end a fraction
+    // of a point under their maximum (the HUD rounds that to full, but the refit cursor still sees a unit to refit).
+    // That is what the finish is for.
+    CHECK(capture() != refitHost);
+    CHECK(RefitWorkLeft(*mech, false));
+    ApplyRefitChunk(*mech, RefitFinishCause, RefitFinishAll);
+    CHECK(capture() == refitHost);
+    CHECK(!RefitWorkLeft(*mech, false));
+
+    // The finish on a unit that is already full changes nothing.
+    ApplyRefitChunk(*mech, RefitFinishCause, RefitFinishAll);
+    CHECK(capture() == refitHost);
+
+    // An ammo truck: the host restocks ammunition and leaves the armor and structure as they were.
+    restore(damaged);
+    const std::vector<float> ammoRounds = hostRounds(1);
+    const State ammoHost = capture();
+    CHECK(!RefitWorkLeft(*mech, true));
+    CHECK(ammoHost.Armor == damaged.Armor);
+    CHECK(ammoHost.Structure == damaged.Structure);
+    CHECK(ammoHost.Ammo != damaged.Ammo);
+
+    // Applied as a refit truck's rounds (what a guest once did with them), they repair armor and miss the ammunition.
+    restore(damaged);
+
+    for (const float used : ammoRounds)
+    {
+        float unused = 0.0f;
+        DoRefit(*mech, used, unused, 0);
+    }
+
+    CHECK(capture().Armor != damaged.Armor);
+
+    // Applied as an ammo truck's, they end where the host did.
+    restore(damaged);
+
+    for (const float used : ammoRounds)
+    {
+        ApplyRefitChunk(*mech, AmmoTruckBurnCause, used);
+    }
+
+    ApplyRefitChunk(*mech, RefitFinishCause, RefitFinishAmmoOnly);
+    CHECK(capture() == ammoHost);
+    CHECK(!RefitWorkLeft(*mech, true));
+}
+
+/// <summary>
 /// A refit (a refit vehicle's repair) brings every armor and internal structure location back to full, the rear torsos
 /// to their own armor, but a destroyed arm stays destroyed.
 /// </summary>

@@ -82,6 +82,15 @@ public:
     bool LocalPart = false;
     /// <summary>The commander (player) id of a multiplayer part.</summary>
     int32_t CommanderID = 0;
+    /// <summary>The player assigned a campaign part in a cooperative campaign; zero when unassigned.</summary>
+    uint32_t CooperativeOwnerID = 0;
+    /// <summary>The cooperative campaign roster slot saved with this profile; UINT32_MAX when absent.</summary>
+    uint32_t CooperativeOwnerSlot = 0xffffffffU;
+    /// <summary>
+    /// Campaign-local persistent identity of a company unit, shared ID space for mechs and vehicles (zero means the unit
+    /// has not joined a co-op company).
+    /// </summary>
+    uint32_t CooperativeMechID = 0;
     /// <summary>The components.</summary>
     std::unique_ptr<MCInventoryList> Inventory;
     /// <summary>The box the briefing screen shows for the part (null when it was read without widgets).</summary>

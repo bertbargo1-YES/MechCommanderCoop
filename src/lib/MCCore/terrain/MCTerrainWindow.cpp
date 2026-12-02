@@ -8,6 +8,7 @@
 #include "gui/MCGuiSystem.h"
 #include "lib/MCFatal.h"
 #include "mission/MCScenario.h"
+#include "network/MCMultiPlayer.h"
 #include "object/MCElemental.h"
 #include "object/MCElementalType.h"
 #include "object/MCElementalGameSystem.h"
@@ -215,6 +216,12 @@ auto MCTerrainWindow::Update() -> void
     if (Scenario()->GodMode != 0)
     {
         terrain->ISVisibleBits->ResetAll(true);
+    }
+
+    // A co-op guest holds the authored reveals its host keeps repeating (the bits above are cleared every frame).
+    if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer(); multiplayer != nullptr)
+    {
+        multiplayer->ApplyStandingCampaignMapReveals();
     }
 
     terrain->MapBlocks->Update(Camera.lock()->Position, *this);

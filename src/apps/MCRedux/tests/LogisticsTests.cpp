@@ -3,6 +3,7 @@
 #include "TestGame.h"
 #include "lib/MCIDString.h"
 #include "lib/MCFitIniFile.h"
+#include "logistics/MCMissionLogisticsBridge.h"
 #include "main/MCGamePaths.h"
 #include "main/MCLogistics.h"
 #include "object/MCMasterComponent.h"
@@ -11,6 +12,7 @@
 #include "object/MCMechGameSystem.h"
 #include "object/MCObjectType.h"
 #include "object/MCObjectTypeManager.h"
+#include "platform/MCFileSystem.h"
 
 namespace
 {
@@ -41,6 +43,21 @@ namespace
     private:
         std::shared_ptr<MCLogistics> _Logistics;
         std::weak_ptr<MCLogistics> _Saved;
+    };
+
+    /// <summary>Restores the test file source's writable root after a profile round-trip test.</summary>
+    class UserRootScope
+    {
+    public:
+        explicit UserRootScope(const std::filesystem::path& root) : _Saved(MCFileSystem::UserRoot())
+        {
+            MCFileSystem::SetUserRoot(root);
+        }
+
+        ~UserRootScope() { MCFileSystem::SetUserRoot(_Saved); }
+
+    private:
+        std::filesystem::path _Saved;
     };
 
     /// <summary>Empties every critical slot of <paramref name="mech"/>, as the profile writer does before placing.</summary>
@@ -172,6 +189,156 @@ TEST_CASE("game: logistics reads a vehicle profile into its list")
     CHECK_EQ(vehicle->CurArmorPoints[1], 5);
     vehicles.Clear();
     CHECK_EQ(vehicles.GetVehicleCount(), 0);
+}
+
+TEST_CASE("game: logistics mech and vehicle profiles preserve cooperative owner slots")
+{
+    if (!MCTestGame::Available())
+    {
+        return;
+    }
+
+    LogisticsFixture fixture;
+    const std::filesystem::path userRoot = std::filesystem::temp_directory_path() / "mc_tests_coop_owner_profiles";
+    UserRootScope userRootScope(userRoot);
+
+    MCLogMechList mechs;
+    std::shared_ptr<MCLogMech> mech = mechs.AddMech("PM100100", false, true, false);
+    REQUIRE(mech != nullptr);
+    mech->CooperativeOwnerSlot = 2;
+    mech->CooperativeMechID = 41;
+    const std::string mechPath = GamePath(SaveTempPath, "coopowner", ".fit");
+    REQUIRE_EQ(MCMissionLogisticsBridge::LogisticsMechProfileWriter("coopowner", *mech, true), 0);
+
+    MCFitIniFile mechFile;
+    REQUIRE_EQ(mechFile.Open(mechPath), 0);
+    MCLogMechList loadedMechs;
+    const std::shared_ptr<MCLogMech> loadedMech = loadedMechs.AddMech(mechFile, false, true, false);
+    REQUIRE(loadedMech != nullptr);
+    CHECK_EQ(loadedMech->CooperativeOwnerSlot, 2);
+    CHECK_EQ(loadedMech->CooperativeMechID, 41);
+    mechFile.Close();
+    CHECK(MCFileSystem::RemoveFile(mechPath));
+
+    MCFitIniFile vehicleFile;
+    const std::string vehicleProfilePath = GamePath(ProfilePath, "PV20000", ".fit");
+    REQUIRE_EQ(vehicleFile.Open(vehicleProfilePath), 0);
+    MCLogVehicleList vehicles;
+    const std::shared_ptr<MCLogVehicle> vehicle = vehicles.AddVehicle(vehicleFile, false, true, false);
+    REQUIRE(vehicle != nullptr);
+    vehicle->CooperativeOwnerSlot = 1;
+    const std::string savedVehiclePath = GamePath(SaveTempPath, "coopowner_vehicle", ".fit");
+    REQUIRE_EQ(MCMissionLogisticsBridge::LogisticsVehicleProfileWriter("coopowner_vehicle", *vehicle, true), 0);
+
+    MCFitIniFile savedVehicleFile;
+    REQUIRE_EQ(savedVehicleFile.Open(savedVehiclePath), 0);
+    MCLogVehicleList loadedVehicles;
+    const std::shared_ptr<MCLogVehicle> loadedVehicle = loadedVehicles.AddVehicle(savedVehicleFile, false, true, false);
+    REQUIRE(loadedVehicle != nullptr);
+    CHECK_EQ(loadedVehicle->CooperativeOwnerSlot, 1);
+    savedVehicleFile.Close();
+    CHECK(MCFileSystem::RemoveFile(savedVehiclePath));
+}
+
+TEST_CASE("game: campaign mech IDs stay unique through reorder and retire removed IDs")
+{
+    if (!MCTestGame::Available())
+    {
+        return;
+    }
+
+    LogisticsFixture fixture;
+    const std::filesystem::path userRoot = std::filesystem::temp_directory_path() / "mc_tests_coop_mech_ids";
+    UserRootScope userRootScope(userRoot);
+    MCLogistics logistics;
+    std::shared_ptr<MCLogMech> first = logistics.ForceMechList->AddMech("PM100100", false, true, false);
+    std::shared_ptr<MCLogMech> second = logistics.MechList->AddMech("PM100100", false, true, false);
+    REQUIRE(first != nullptr);
+    REQUIRE(second != nullptr);
+
+    logistics.EnsureCooperativeMechIds();
+    REQUIRE(first->CooperativeMechID != 0);
+    REQUIRE(second->CooperativeMechID != 0);
+    CHECK(first->CooperativeMechID != second->CooperativeMechID);
+    const uint32_t firstID = first->CooperativeMechID;
+    const uint32_t secondID = second->CooperativeMechID;
+    const uint32_t nextID = logistics.NextCooperativeMechID;
+
+    std::swap(logistics.MechList->Mechs[0], logistics.ForceMechList->Mechs[0]);
+    logistics.EnsureCooperativeMechIds();
+    CHECK_EQ(first->CooperativeMechID, firstID);
+    CHECK_EQ(second->CooperativeMechID, secondID);
+    CHECK_EQ(logistics.NextCooperativeMechID, nextID);
+
+    const uint32_t retiredID = first->CooperativeMechID;
+    CHECK_EQ(logistics.MechList->RemoveMech(*first), 0);
+
+    // Round-trip the survivor profile and the separately persisted high-water mark as a campaign save does.
+    REQUIRE_EQ(MCMissionLogisticsBridge::LogisticsMechProfileWriter("coop_mech_id_survivor", *second, true), 0);
+    const std::string profilePath = GamePath(SaveTempPath, "coop_mech_id_survivor", ".fit");
+    const std::string statePath = GamePath(SaveTempPath, "coop_mech_id_state", ".fit");
+    MCFitIniFile state;
+    REQUIRE_EQ(state.Create(statePath), 0);
+    state.WriteBlock("CoopUnitIds");
+    state.WriteIdULong("NextMechID", logistics.NextCooperativeMechID);
+    state.Close();
+
+    MCFitIniFile savedState;
+    REQUIRE_EQ(savedState.Open(statePath), 0);
+    REQUIRE_EQ(savedState.SeekBlock("CoopUnitIds"), 0);
+    const uint32_t savedNextID = savedState.Read<uint32_t>("NextMechID").value_or(0);
+    savedState.Close();
+    CHECK_EQ(savedNextID, nextID);
+
+    MCLogistics reloaded;
+    reloaded.NextCooperativeMechID = savedNextID;
+    MCFitIniFile savedProfile;
+    REQUIRE_EQ(savedProfile.Open(profilePath), 0);
+    const std::shared_ptr<MCLogMech> restored =
+        reloaded.ForceMechList->AddMech(savedProfile, false, true, false);
+    REQUIRE(restored != nullptr);
+    savedProfile.Close();
+    CHECK_EQ(restored->CooperativeMechID, secondID);
+
+    std::shared_ptr<MCLogMech> later = reloaded.MechList->AddMech("PM100100", false, true, false);
+    REQUIRE(later != nullptr);
+    CHECK_EQ(reloaded.EnsureCooperativeMechId(*later), nextID);
+    CHECK(later->CooperativeMechID != retiredID);
+    CHECK(MCFileSystem::RemoveFile(profilePath));
+    CHECK(MCFileSystem::RemoveFile(statePath));
+}
+
+TEST_CASE("game: host purchase ID commits identify exactly the new mechs and cannot replay")
+{
+    if (!MCTestGame::Available())
+    {
+        return;
+    }
+
+    LogisticsFixture fixture;
+    MCLogistics logistics;
+    REQUIRE(logistics.MechList != nullptr);
+    const auto first = logistics.MechList->AddMech("PM100100", false, true, false);
+    const auto second = logistics.MechList->AddMech("PM100100", false, true, false);
+    REQUIRE(first != nullptr);
+    REQUIRE(second != nullptr);
+    CHECK_EQ(first->CooperativeMechID, 0);
+    CHECK_EQ(second->CooperativeMechID, 0);
+
+    REQUIRE(logistics.ApplyCooperativePurchaseMechIds("PM100100", 700, 2));
+    CHECK_EQ(logistics.MechList->Mechs[0]->CooperativeMechID, 700);
+    CHECK_EQ(logistics.MechList->Mechs[1]->CooperativeMechID, 701);
+    CHECK(first->CooperativeMechID != second->CooperativeMechID);
+    const uint32_t nextID = logistics.NextCooperativeMechID;
+    const size_t mechCount = logistics.MechList->Mechs.size();
+
+    // The network sequence gate rejects duplicate commits; even if this ID application is reached again,
+    // already identified mechs are not matched as newly purchased units or allocated again.
+    CHECK(!logistics.ApplyCooperativePurchaseMechIds("PM100100", 700, 2));
+    CHECK_EQ(logistics.MechList->Mechs.size(), mechCount);
+    CHECK_EQ(logistics.NextCooperativeMechID, nextID);
+    CHECK_EQ(logistics.MechList->Mechs[0]->CooperativeMechID, 700);
+    CHECK_EQ(logistics.MechList->Mechs[1]->CooperativeMechID, 701);
 }
 
 TEST_CASE("game: logistics inventory lists add, count and remove copies")

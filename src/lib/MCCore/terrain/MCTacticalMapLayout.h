@@ -5,6 +5,7 @@ namespace MCTacmapLayout
 {
     /// <summary>The event types of MCGuiEvent::Type the tactical map handles.</summary>
     inline constexpr int32_t EventLeftDown = 1;
+    inline constexpr int32_t EventRightDown = 3;
     inline constexpr int32_t EventLeftUp = 4;
     inline constexpr int32_t EventMouseMove = 7;
     inline constexpr int32_t EventKeyUp = 8;

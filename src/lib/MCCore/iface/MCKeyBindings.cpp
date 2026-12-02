@@ -95,6 +95,7 @@ namespace
         {MCKeyCommand::TogglePalette, 0xf, 0},
         {MCKeyCommand::SelectVisible, 0x12, 0},
         {MCKeyCommand::Chat, 0x1c, 0},
+        {MCKeyCommand::ShowRanges, 0x10, 0}, // Q (port addition)
     };
 
     /// <summary>
@@ -175,6 +176,7 @@ namespace
         {"LONG RANGE", MCKeyCommand::AttackLongRange},
         {"FROM POSITION", MCKeyCommand::AttackFromPosition},
         {"CONSERVE AMMO", MCKeyCommand::AttackConservingAmmo},
+        {"SHOW RANGES (HOLD)", MCKeyCommand::ShowRanges},
         {"AIMED SHOTS"},
         {"HEAD", MCKeyCommand::AimHead},
         {"CENTER TORSO", MCKeyCommand::AimCenterTorso},
@@ -309,6 +311,7 @@ namespace
         {MCKeyCommand::CameraFollow, "CameraFollow"},
         {MCKeyCommand::SelectVisible, "SelectVisible"},
         {MCKeyCommand::Chat, "Chat"},
+        {MCKeyCommand::ShowRanges, "ShowRanges"},
     };
 
     /// <summary>A key's name (as PREFS keeps it), and the Mac keyboard's label for it when that differs.</summary>

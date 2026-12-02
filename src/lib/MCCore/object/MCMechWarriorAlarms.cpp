@@ -2,6 +2,7 @@
 #include "object/MCMechWarrior.h"
 #include "abl/MCAblRuntime.h"
 #include "lib/MCFatal.h"
+#include "main/MCCoopDiagnostics.h"
 #include "network/MCMultiPlayer.h"
 #include "object/MCMover.h"
 #include "object/MCMoverGameSystem.h"
@@ -29,8 +30,64 @@ const std::array<std::string_view, NumPilotAlarms> PilotAlarmFunctionName = {"ha
                                                                              "handlenomovepath",
                                                                              "handlegateclosing"};
 
+namespace
+{
+    /// <summary>
+    /// Port diagnostic (co-op host): "no move path" for a mover the players do not command, with the reason the game
+    /// gave (triggerId, a negative code: -4 and -13 are the common ones in MCMechWarriorMovement.cpp), once per mover and
+    /// reason in 10 seconds. A group that stands by a bridge for minutes (MIS0404, session of 2026-11-16) is a group
+    /// that cannot find its way, and nothing said so.
+    /// </summary>
+    void LogCooperativeNoMovePath(MCMechWarrior& pilot, uint32_t triggerId)
+    {
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+
+        // -14 is raised whenever an order is cleared in the ordinary way (MCMechWarriorOrders.cpp): not a failure.
+        if (multiplayer == nullptr || !multiplayer->CooperativeCampaign || !multiplayer->IsHost ||
+            !multiplayer->InMission || static_cast<int32_t>(triggerId) == -14)
+        {
+            return;
+        }
+
+        const auto vehicle = std::static_pointer_cast<MCMover>(LockObject(pilot.Vehicle));
+
+        if (vehicle == nullptr || (vehicle->CommanderId >= 0 && vehicle->CommanderId <= 2))
+        {
+            return;
+        }
+
+        static std::unordered_map<int64_t, float> last;
+        static float lastClock = 0.0f;
+        static uint32_t lastMission = 0;
+
+        if (CooperativeDiagnosticMissionChanged(lastMission) || ScenarioTime < lastClock)
+        {
+            last.clear();
+        }
+
+        lastClock = ScenarioTime;
+        const int64_t key = static_cast<int64_t>(vehicle->PartId) * 4096 + (static_cast<int32_t>(triggerId) & 0xfff);
+
+        if (const auto found = last.find(key); found != last.end() && ScenarioTime - found->second < 10.0f)
+        {
+            return;
+        }
+
+        last[key] = ScenarioTime;
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP_AI;event=nomovepath;t={:.0f};part={};name={};commander={};reason={};at=({:.0f},{:.0f})", ScenarioTime,
+            vehicle->PartId, vehicle->DebugStatus, static_cast<int32_t>(vehicle->CommanderId),
+            static_cast<int32_t>(triggerId), vehicle->GetPosition().X, vehicle->GetPosition().Y));
+    }
+}
+
 auto MCMechWarrior::TriggerAlarm(MCPilotAlarmType alarm, uint32_t triggerId) -> int32_t
 {
+    if (alarm == MCPilotAlarmType::NoMovePath)
+    {
+        LogCooperativeNoMovePath(*this, triggerId);
+    }
+
     MCPilotAlarm& pilotAlarm = AlarmOf(alarm);
 
     if (pilotAlarm.NumTriggers == MCPilotAlarm::MaxTriggers)

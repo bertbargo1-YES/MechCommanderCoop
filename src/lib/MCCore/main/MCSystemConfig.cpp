@@ -241,6 +241,8 @@ void ReadPreferences(MCFitIniFile& file)
 
     LanguageOffset = file.Read<int32_t>("Language").value_or(0);
     GameDifficulty = file.Read<int32_t>("Difficulty").value_or(1);
+    // Port (co-op): a file from before this key, the retail install's among them, did not have the player pick it.
+    GameDifficultyChosen = file.Read<bool>("DifficultyChosen").value_or(false);
     // OB-168: Brightness goes to the same field as Gamma, so it wins (and its absence resets gamma to 0).
     GuiSystem().GammaLevel = file.Read<int32_t>("Brightness").value_or(0);
     MusicVolume = file.Read<int32_t>("MusicVolume").value_or(0x40);

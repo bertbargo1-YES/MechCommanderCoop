@@ -68,7 +68,7 @@ public:
     void SetFrame(MCFrameOfRef& newFrame) override { Frame = newFrame; }
     /// <summary>Sets the alignment, and the pilot's.</summary>
     void SetAlignment(int32_t newAlignment) override;
-    void SetCommanderId(int32_t newCommanderId) override { CommanderId = static_cast<int8_t>(newCommanderId); }
+    void SetCommanderId(int32_t newCommanderId) override;
     int32_t GetCommanderId() override { return CommanderId; }
     int LineOfSight(MCGameObject& target) override;
     int LineOfSight(MCVector3D point) override;
@@ -171,6 +171,12 @@ public:
     virtual float GetFireRange(int32_t which);
     /// <summary>getFireRange(-2).</summary>
     virtual float GetMaxFireRange();
+    /// <summary>
+    /// Port addition: while the show-ranges key is held (<see cref="ShowWeaponRanges"/>), draws this mover's short
+    /// (green), medium (blue) and long (red) attack range rings on the ground. Only the home commander's selected
+    /// movers with a working weapon draw them.
+    /// </summary>
+    void DrawWeaponRangeRings();
     virtual int IsWeaponIndex(int32_t itemIndex);
     virtual int IsWeaponReady(int32_t weaponIndex);
     virtual int IsWeaponWorking(int32_t weaponIndex);
@@ -257,9 +263,11 @@ public:
     /// <summary>Packs and queues a weapon fire chunk (Fatal past <see cref="MaxWeaponFireChunks"/>).</summary>
     int32_t AddWeaponFireChunk(int32_t which, MCWeaponFireChunk& chunk);
     int32_t AddWeaponFireChunks(int32_t which, std::span<const uint32_t> packedChunks);
+    int32_t AddCampaignWeaponFireChunks(int32_t which, std::span<const uint64_t> packedChunks);
     /// <summary>Takes up to <paramref name="packedChunks"/>'s size queued chunks into it.</summary>
     /// <returns>How many.</returns>
     int32_t GrabWeaponFireChunks(int32_t which, std::span<uint32_t> packedChunks);
+    int32_t GrabCampaignWeaponFireChunks(int32_t which, std::span<uint64_t> packedChunks);
     int32_t ClearCriticalHitChunks(int32_t which);
     int32_t AddCriticalHitChunk(int32_t which, int32_t bodyLocation, int32_t criticalSpace);
     int32_t AddCriticalHitChunks(int32_t which, std::span<const uint8_t> packedChunks);
@@ -469,11 +477,43 @@ public:
     MCStatusChunk StatusChunk;
     /// <summary>Set when a network move chunk arrives; the next update warps to its first step if too far off.</summary>
     bool NewMoveChunk = false;
+    /// <summary>Port (co-op diagnostic): the scenario time of this mover's last MCMP_WARP line, and its warps since.</summary>
+    float LastWarpLogTime = -1000.0f;
+    int32_t WarpsSinceLog = 0;
+    /// <summary>
+    /// Port (co-op diagnostic): a guest's copy of this mover was more than WarpFactor from the first step of the
+    /// host's move chunk and is put there. The players saw units jump about constantly (session of 2026-11-15/16,
+    /// the ambulance and Mobile HQ missions) and no log line told which units, how far or how often. One MCMP_WARP
+    /// line per mover a second at most (<see cref="MCNetWarpLogDue"/>), with the warps since the line before:
+    /// <paramref name="distance"/> is how far off it was, <paramref name="to"/> where it is put, and control is 2
+    /// for a unit this machine's own AI drives (the enemy's, on a guest) and 3 for one the network drives.
+    /// <paramref name="hostStepMoved"/> (<see cref="NetChunkStepMoved"/>) tells a copy that wandered off (small) from
+    /// a start step that itself leapt (large): the user saw both sides' mechs "teleport drastically" at times.
+    /// </summary>
+    void LogNetWarp(float distance, const MCVector3D& to, float hostStepMoved);
+    /// <summary>
+    /// Port (co-op diagnostic): how far the first step of the move chunk just taken (<paramref name="step"/>) lies
+    /// from the first step of the chunk before it (flat distance; -1 for the first chunk), and remembers it. The host
+    /// sends a chunk every 0.2 s on a LAN, so a unit that walks moves its start step by a cell or two between chunks.
+    /// </summary>
+    float NetChunkStepMoved(const MCVector3D& step);
+    /// <summary>Port (co-op diagnostic): the first step of the last move chunk taken (see <see cref="NetChunkStepMoved"/>).</summary>
+    MCVector3D LastNetChunkStep{};
+    bool HasLastNetChunkStep = false;
+    /// <summary>
+    /// Port (co-op): the angle of this mover's body (its frame's i axis from the world's x axis, -180 to 180 degrees),
+    /// which the host sends to the guests in the campaign mover update.
+    /// </summary>
+    float NetBodyAngle() const;
+    /// <summary>Port (co-op guest): the host's last body angle and turret angle for this mover, and whether any came.</summary>
+    float HostBodyAngle = 0.0f;
+    float HostTurretAngle = 0.0f;
+    bool HasHostFacing = false;
     /// <summary>The network move chunk.</summary>
     MCMoveChunk MoveChunk{};
     /// <summary>Weapon fire chunks queued, out (0) and in (1).</summary>
     int32_t NumWeaponFireChunks[2] = {};
-    std::array<std::array<uint32_t, MaxWeaponFireChunks>, 2> WeaponFireChunks{};
+    std::array<std::array<uint64_t, MaxWeaponFireChunks>, 2> WeaponFireChunks{};
     /// <summary>Critical hit chunks queued.</summary>
     int32_t NumCriticalHitChunks[2] = {};
     std::array<std::array<uint8_t, MaxWeaponFireChunks>, 2> CriticalHitChunks{};
@@ -491,6 +531,29 @@ public:
     bool DeathExplosionDone = false;
     /// <summary>Set by the withdraw order: the mover leaves the scenario once off the map or off screen.</summary>
     bool Withdrawing = false;
+    /// <summary>
+    /// Port (co-op): where the last Withdraw order sent this unit (its extraction point), and whether one was given. In a
+    /// co-op campaign the unit leaves when it reaches it (MCCoopWithdrawal::LeavesNow), not when off a camera.
+    /// </summary>
+    MCVector3D WithdrawGoal{};
+    bool HasWithdrawGoal = false;
+    /// <summary>Set (co-op exit zones only) when a withdrawing mover reaches an exit zone or leaves the map.</summary>
+    bool ExitReached = false;
+    /// <summary>Port (co-op host): the guests have been told this mover withdrew (<see cref="ReportNetWithdrawal"/>).</summary>
+    bool NetWithdrawalReported = false;
+    /// <summary>
+    /// Port (co-op host): tells the guests, once, that this mech or ground vehicle has withdrawn. Called from the
+    /// withdrawn branch of the type's HandleDestruction. A guest's copy of the mission's own units runs no brain, so it
+    /// is never given the Withdraw order, and without this it stayed on the guest's map (see
+    /// MCMPCampaignMoverWithdrawnMessage).
+    /// </summary>
+    void ReportNetWithdrawal();
+    /// <summary>
+    /// Port (co-op guest): the host has withdrawn this mover. Sets the withdraw flags, runs the type's HandleDestruction
+    /// as the host's did (its withdrawn branch), and makes the pilot withdrawn, after which the mover is neither updated
+    /// nor drawn. False when it was withdrawn here already.
+    /// </summary>
+    bool TakeHostWithdrawal();
     /// <summary>The last position the mover could stand on.</summary>
     MCVector3D LastValidPosition;
     /// <summary>The way a mech pivots toward a target: 0 or 1, 0xff to choose again (BattleMech::pivotTo).</summary>

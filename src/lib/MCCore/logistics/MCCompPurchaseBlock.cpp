@@ -13,6 +13,7 @@
 #include "logistics/MCUnitLimits.h"
 #include "main/MCLogistics.h"
 #include "main/MCGameStrings.h"
+#include "network/MCMultiPlayer.h"
 #include "object/MCMasterComponent.h"
 #include "vfx/MCVfxFunctions.h"
 
@@ -97,6 +98,12 @@ auto MCCompPurchaseBlock::OnBuyConfirmed(int32_t result, int32_t quantity) const
     }
 
     std::shared_ptr<MCLogInventoryItem> bought = Item();
+    const std::string itemKey = std::to_string(bought->MasterID);
+    if (GlobalLog()->RequestCampaignPurchase(MCCampaignPurchaseKind::Component, itemKey, quantity))
+    {
+        return;
+    }
+
     bought->Count -= quantity;
     DrawBackground(Row, bought->MasterID);
     MCInventoryList& spares = *GlobalLog()->ComponentInventory;
@@ -125,6 +132,7 @@ auto MCCompPurchaseBlock::OnBuyConfirmed(int32_t result, int32_t quantity) const
     }
 
     ResourcePoints -= GlobalLog()->PurchaseDialog->UnitCost * quantity;
+    GlobalLog()->BroadcastCampaignPurchase(MCCampaignPurchaseKind::Component, itemKey, quantity);
 }
 
 auto MCCompPurchaseBlock::HandleEvent(MCGuiEvent& event) -> void

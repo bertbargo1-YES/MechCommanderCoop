@@ -13,6 +13,7 @@
 #include "gui/MCGuiSystem.h"
 #include "main/MCMissionGlobals.h"
 #include "main/MCGameStrings.h"
+#include "main/MCCoopDiagnostics.h"
 #include "mission/MCMission.h"
 #include "network/MCMultiPlayer.h"
 #include "object/MCCollisionSystem.h"
@@ -20,6 +21,7 @@
 #include "object/MCForces.h"
 #include "object/MCGameObject.h"
 #include "object/MCMechWarrior.h"
+#include "object/MCMover.h"
 #include "object/MCObjectSystem.h"
 #include "object/MCObjectType.h"
 #include "object/MCTrainManager.h"
@@ -125,6 +127,12 @@ auto MCScenario::Update() -> int32_t
     StartingUp = false;
     StartUpCountdown = 0;
 
+    // A co-op guest tells the host, once, that its start-up is over (the host will not start a pause before then).
+    if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+    {
+        MultiPlayer()->SendCampaignStartupDone();
+    }
+
     if (musicPending)
     {
         if (SoundSystem() != nullptr)
@@ -153,22 +161,61 @@ auto MCScenario::Render(MCGuiObject& window) -> int32_t
 
 auto MCScenario::Run() -> int32_t
 {
+    static int32_t cooperativeStartupTraceFrames = 0;
+    const bool traceCooperativeStartup = MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign &&
+                                         cooperativeStartupTraceFrames < 2;
+    if (traceCooperativeStartup)
+    {
+        cooperativeStartupTraceFrames++;
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP: scenario simulation frame begin turn={} localMovers={} networkMovers={} inMission={}", Turn,
+            MultiPlayer()->NumLocalMovers, MultiPlayer()->NumMovers, MultiPlayer()->InMission));
+    }
+
     if (MultiPlayer() != nullptr && MultiPlayer()->InMission == 0)
     {
         MultiPlayer()->ProcessReceiveList();
+        if (traceCooperativeStartup)
+        {
+            LogCooperativeCampaignDiagnostic("MCMP: scenario simulation frame waiting for start message");
+        }
         return 0;
     }
 
     if (GamePaused != 0)
     {
         CameraList()->Update();
+
+        // A multiplayer pause stops the simulation but not the network: the resume (or the end of the mission) has to
+        // arrive, and the session's pings and the players' orders carry on.
+        if (MultiPlayer() != nullptr)
+        {
+            MultiPlayer()->ProcessReceiveList();
+        }
+
         return static_cast<int32_t>(ScenarioResult);
     }
 
     Update();
+    if (traceCooperativeStartup)
+    {
+        LogCooperativeCampaignDiagnostic(std::format("MCMP: scenario simulation update completed turn={}", Turn));
+    }
     CameraList()->Update();
+    if (traceCooperativeStartup)
+    {
+        LogCooperativeCampaignDiagnostic("MCMP: scenario camera update completed");
+    }
     Terrain()->Update();
+    if (traceCooperativeStartup)
+    {
+        LogCooperativeCampaignDiagnostic("MCMP: scenario terrain update completed");
+    }
     PathManager().Update();
+    if (traceCooperativeStartup)
+    {
+        LogCooperativeCampaignDiagnostic("MCMP: scenario path update completed");
+    }
 
     if (MCGameContext::Current().HasTrainManager())
     {
@@ -176,6 +223,10 @@ auto MCScenario::Run() -> int32_t
     }
 
     ObjectList()->Update();
+    if (traceCooperativeStartup)
+    {
+        LogCooperativeCampaignDiagnostic("MCMP: scenario object update completed");
+    }
     ClanTeam()->UpdateSensors();
 
     if (AlliedTeam() != nullptr)
@@ -186,6 +237,10 @@ auto MCScenario::Run() -> int32_t
     InnerSphereTeam()->UpdateSensors();
     PotentialContactManager().UpdateStatus();
     CollisionSystem().CheckObjects();
+    if (traceCooperativeStartup)
+    {
+        LogCooperativeCampaignDiagnostic("MCMP: scenario sensors and collision update completed");
+    }
 
     if (Turn < 2)
     {
@@ -202,9 +257,17 @@ auto MCScenario::Run() -> int32_t
         MCAblRuntime& abl = *AblRuntime();
         abl.MissionMessageCode = 0;
         abl.MissionMessageParam = 0;
+        if (traceCooperativeStartup)
+        {
+            LogCooperativeCampaignDiagnostic("MCMP: scenario script execution begin");
+        }
         ScenarioBrain->Execute(std::span(&ScenarioBrainParams, 1));
         abl.MissionMessageCode = 0;
         abl.MissionMessageParam = 0;
+        if (traceCooperativeStartup)
+        {
+            LogCooperativeCampaignDiagnostic("MCMP: scenario script execution completed");
+        }
 
         if (MultiPlayer()->IsServer == 0)
         {
@@ -226,9 +289,17 @@ auto MCScenario::Run() -> int32_t
         if (MultiPlayer()->IsServer != 0)
         {
             MultiPlayer()->UpdateClients();
+            if (traceCooperativeStartup)
+            {
+                LogCooperativeCampaignDiagnostic("MCMP: first scenario network update completed");
+            }
         }
 
         MultiPlayer()->ProcessReceiveList();
+        if (traceCooperativeStartup)
+        {
+            LogCooperativeCampaignDiagnostic("MCMP: scenario receive queue processed");
+        }
     }
 
     return static_cast<int32_t>(ScenarioResult);
@@ -340,6 +411,22 @@ auto MCScenario::CreateScenarioObject(int32_t partId) -> void
     gameObject->SetPotentialContact(object->ObjectClass == MCObjectClass::Elemental ? 2 : 1);
     GameObjectMap().AddObject(*gameObject);
     gameObject->SetExists(1);
+
+    if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+    {
+        std::string authoredProfile = "<unresolved>";
+        if (gameObject->IdNumber < Parts.size())
+        {
+            authoredProfile = Parts[gameObject->IdNumber].ProfileName;
+        }
+        const std::shared_ptr<MCMechWarrior> pilot = gameObject->GetPilot();
+        const auto mover = std::dynamic_pointer_cast<MCMover>(gameObject);
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP: scripted part activation authoredScenarioPart={} authoredProfile={} partId={} "
+            "tacticalRosterId={} commander={} ownerSlot=host-control-if-player-part pilot={} source=mission-script",
+            gameObject->IdNumber, authoredProfile, partId, mover != nullptr ? mover->PartId : -1,
+            gameObject->GetCommanderId(), pilot != nullptr ? pilot->Callsign : std::string("<none>")));
+    }
 
     if (const auto created = std::ranges::find(CreatedParts, object->PartId, &MCCreatedPart::PartId);
         created != CreatedParts.end())

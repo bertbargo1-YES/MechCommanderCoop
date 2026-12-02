@@ -9,10 +9,14 @@
     <VcpkgEnabled>false</VcpkgEnabled>
   </PropertyGroup>
   <PropertyGroup>
-    <OutDir>$(SolutionDir)build\bin\$(Platform)\$(Configuration)\</OutDir>
-    <IntDir>$(SolutionDir)build\intermediate\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
+    <!-- Set MCIsolatedBuildRoot for clean, per-project diagnostic builds without overwriting normal outputs. -->
+    <OutDir Condition="'$(MCIsolatedBuildRoot)'==''">$(SolutionDir)build\bin\$(Platform)\$(Configuration)\</OutDir>
+    <OutDir Condition="'$(MCIsolatedBuildRoot)'!=''">$(MCIsolatedBuildRoot)\bin\$(ProjectName)\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir Condition="'$(MCIsolatedBuildRoot)'==''">$(SolutionDir)build\intermediate\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
+    <IntDir Condition="'$(MCIsolatedBuildRoot)'!=''">$(MCIsolatedBuildRoot)\intermediate\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
     <MCLibDir>$(MSBuildThisFileDirectory)lib\</MCLibDir>
-    <MCGeneratedDir>$(MSBuildThisFileDirectory)build\generated\</MCGeneratedDir>
+    <MCGeneratedDir Condition="'$(MCIsolatedBuildRoot)'==''">$(MSBuildThisFileDirectory)build\generated\</MCGeneratedDir>
+    <MCGeneratedDir Condition="'$(MCIsolatedBuildRoot)'!=''">$(MCIsolatedBuildRoot)\generated\</MCGeneratedDir>
     <!-- Where MCGenerateVersionHeader writes MCVersion.h. A project that doesn't reference MCCore (the editor) writes
          its own copy elsewhere, so two projects building in parallel never write the same file. -->
     <MCVersionDir Condition="'$(MCVersionDir)'==''">$(MCGeneratedDir)</MCVersionDir>
@@ -34,7 +38,8 @@
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpplatest</LanguageStandard>
       <LanguageStandard_C>stdclatest</LanguageStandard_C>
-      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <MultiProcessorCompilation Condition="'$(MCBuildSerialized)'!='true'">true</MultiProcessorCompilation>
+      <MultiProcessorCompilation Condition="'$(MCBuildSerialized)'=='true'">false</MultiProcessorCompilation>
       <!-- /bigobj: some reconstructed files (the ABL library, the logistics screens) are large. /utf-8: sources are UTF-8. -->
       <AdditionalOptions>/bigobj /utf-8 %(AdditionalOptions)</AdditionalOptions>
       <AdditionalIncludeDirectories>$(MCLibDir)SDL-release-3.4.12\include;$(MCLibDir)mimalloc-3.3.1\include;$(MCLibDir)MCCore;$(MCGeneratedDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>

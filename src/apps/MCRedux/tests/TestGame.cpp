@@ -304,6 +304,11 @@ namespace MCTestGame
         // The intro movie (if any) and the main menu's entrance.
         for (int32_t frame = 0; frame < 3000; frame++)
         {
+            if (GuiSystem().SmackerWindow != nullptr)
+            {
+                MCScreenInput::RealKey(SDL_SCANCODE_ESCAPE);
+            }
+
             RunFrame(1.0f / 15.0f);
 
             if (Mission()->State == MCMissionState::Logistics && GlobalLog() != nullptr &&

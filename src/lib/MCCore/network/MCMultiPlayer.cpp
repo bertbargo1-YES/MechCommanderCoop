@@ -2,6 +2,8 @@
 #include "main/MCMissionGlobals.h"
 #include "network/MCMultiPlayer.h"
 #include "network/MCMultiPlayerHandlers.h"
+#include "gui/MCGuiGlobals.h"
+#include "gui/MCGuiSystem.h"
 #include "gui/MCUpdateDisplay.h"
 #include "lib/MCFatal.h"
 #include "lib/MCFitIniFile.h"
@@ -10,18 +12,23 @@
 #include "linkup/MCFidpPlayer.h"
 #include "linkup/MCFidpSession.h"
 #include "logistics/MCLogToolButton.h"
+#include "logistics/MCPreferencesMenu.h"
 #include "logistics/MCReusableDialog.h"
 #include "logistics/MCSessionScreen.h"
 #include "logistics/MCSplashScreen.h"
 #include "main/MCGameContext.h"
 #include "main/MCGameStrings.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCLogistics.h"
 #include "main/MCSystemConfig.h"
 #include "mission/MCMission.h"
 #include "mission/MCMissionResultsScreen.h"
+#include "mission/MCScenario.h"
+#include "platform/MCDirectPlay.h"
 #include "object/MCGameObject.h"
 #include "object/MCMechWarrior.h"
 #include "object/MCMover.h"
+#include "object/MCObjectType.h"
 #include "object/MCTurret.h"
 
 // The multiplayer game's life, its rosters and chunk queues, its session, and the server hand-over. The sends are in
@@ -32,6 +39,9 @@ int32_t BadSessionCounter = 0;
 int32_t NumLanPlayers = 1;
 MCNetProtocol LastConnectionType = MCNetProtocol::None;
 float WarpFactor = 1.0f;
+bool CooperativeTestCommandsOn = false;
+bool CooperativeBaseDropZonesOn = false;
+bool CooperativeEnemyPlayerStrikesOn = false;
 
 namespace
 {
@@ -113,7 +123,64 @@ MCMultiPlayer::MCMultiPlayer()
     IsMPlayerGame = false;
 }
 
-MCMultiPlayer::~MCMultiPlayer() = default;
+MCMultiPlayer::~MCMultiPlayer()
+{
+    // The end of the session: a co-op guest gets its own difficulty setting back.
+    if (HostDifficulty >= 0)
+    {
+        GameDifficulty = OwnDifficulty;
+    }
+}
+
+void MCMultiPlayer::ApplyHostDifficulty(int32_t difficulty)
+{
+    if (IsHost || difficulty < 0 || difficulty > 2)
+    {
+        return;
+    }
+
+    if (HostDifficulty < 0)
+    {
+        OwnDifficulty = GameDifficulty;
+    }
+
+    const int32_t previous = HostDifficulty;
+    HostDifficulty = difficulty;
+    GameDifficulty = difficulty;
+
+    if (previous != difficulty)
+    {
+        LogCooperativeCampaignDiagnostic(std::format("MCMP: adopted host difficulty={} own={} previousHost={}", difficulty,
+                                                     OwnDifficulty, previous));
+    }
+}
+
+uint8_t MCMultiPlayer::HostLaunchOptions()
+{
+    return static_cast<uint8_t>((CooperativeBaseDropZonesOn ? MCMPCampaignHostOptionBaseDropZones : 0) |
+                                (CooperativeEnemyPlayerStrikesOn ? MCMPCampaignHostOptionEnemyPlayerStrikes : 0));
+}
+
+void MCMultiPlayer::ApplyHostOptions(uint8_t options)
+{
+    if (IsHost)
+    {
+        return;
+    }
+
+    const uint8_t known = MCMPCampaignHostOptionBaseDropZones | MCMPCampaignHostOptionEnemyPlayerStrikes;
+    const uint8_t previous = HostOptions;
+    HostOptions = static_cast<uint8_t>(options & known);
+
+    if (!HostOptionsKnown || previous != HostOptions)
+    {
+        HostOptionsKnown = true;
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP: adopted host options baseDropZones={} enemyPlayerStrikes={}",
+            (HostOptions & MCMPCampaignHostOptionBaseDropZones) != 0,
+            (HostOptions & MCMPCampaignHostOptionEnemyPlayerStrikes) != 0));
+    }
+}
 
 int32_t MCMultiPlayer::Start()
 {
@@ -154,10 +221,11 @@ void MCMultiPlayer::InitUpdateFrequencies()
     prefsFile.Close();
 
     // A period outside 0-5 seconds (or missing) takes the default: shorter ones on a LAN (IPX or TCP/IP) outside a
-    // lobby.
+    // lobby, and (port) in a cooperative campaign.
     const bool lan = SessionManager->CurrentConnection == MCNetProtocol::Ipx ||
                      SessionManager->CurrentConnection == MCNetProtocol::TcpIp;
-    const bool fast = lan && !LaunchedFromLobby;
+    const std::array<float, 3> defaults =
+        DefaultUpdateFrequencies(lan, LaunchedFromLobby, GameConfiguration.CooperativeCampaign);
     auto settle = [](float& frequency, float fallback)
     {
         if (frequency < 0.0f || frequency > 5.0f)
@@ -166,10 +234,19 @@ void MCMultiPlayer::InitUpdateFrequencies()
         }
     };
 
-    settle(MoverUpdateFrequency, fast ? 0.2f : 0.33f);
-    settle(WorldStateUpdateFrequency, fast ? 0.33f : 0.75f);
-    settle(TurretUpdateFrequency, fast ? 0.5f : 1.0f);
+    settle(MoverUpdateFrequency, defaults[0]);
+    settle(TurretUpdateFrequency, defaults[1]);
+    settle(WorldStateUpdateFrequency, defaults[2]);
     BroadcastFrequencies = {MoverUpdateFrequency, TurretUpdateFrequency, WorldStateUpdateFrequency};
+
+    // Only the host's periods are used (it alone sends the updates), so only the host records them.
+    if (IsServer && GameConfiguration.CooperativeCampaign)
+    {
+        LogCooperativeCampaignDiagnostic(
+            std::format("MCMP: host update periods mover={:.2f}s turret={:.2f}s worldState={:.2f}s lan={} lobbyLaunch={}",
+                        MoverUpdateFrequency, TurretUpdateFrequency, WorldStateUpdateFrequency, lan,
+                        LaunchedFromLobby));
+    }
 }
 
 int32_t MCMultiPlayer::StartScriptedGame(MCFitIniFile& file)
@@ -305,9 +382,15 @@ int32_t MCMultiPlayer::SetupLobbyGame()
 
 void MCMultiPlayer::AddToLocalMovers(std::shared_ptr<MCMover> mover)
 {
-    if (NumLocalMovers == MaxLocalMovers)
+    const int32_t localLimit = CooperativeCampaign ? MaxLocalMovers : 12;
+    if (mover == nullptr || NumLocalMovers < 0 || NumLocalMovers >= localLimit)
     {
-        Fatal(0, " Too many local movers for network ");
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP: local mover capacity {} exceeded; attempted part={} commander={} localCount={}", localLimit,
+            mover != nullptr ? mover->PartId : -1, mover != nullptr ? mover->CommanderId : -1, NumLocalMovers));
+        Fatal(0, CooperativeCampaign
+                     ? " Cooperative local mover capacity exceeded (maximum 24 including host-controlled scripted rescues) "
+                     : " Too many local movers for network ");
     }
 
     LocalMovers[NumLocalMovers] = mover;
@@ -317,9 +400,69 @@ void MCMultiPlayer::AddToLocalMovers(std::shared_ptr<MCMover> mover)
 
 void MCMultiPlayer::AddToMoverRoster(std::shared_ptr<MCMover> mover)
 {
-    if (NumMovers == MaxMovers)
+    if (mover == nullptr)
     {
-        Fatal(0, " Too many movers for multiplay ");
+        Fatal(0, " Cannot register a null mover for multiplayer ");
+    }
+
+    for (int32_t i = 0; i < NumMovers; ++i)
+    {
+        const std::shared_ptr<MCMover> existing = RosterMover(i);
+        if (existing == mover)
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCMP: duplicate mover registration ignored part={} existingIndex={} attemptedIndex={} class={}",
+                mover->PartId, i, NumMovers, static_cast<int32_t>(mover->ObjectClass)));
+            return;
+        }
+        if (existing != nullptr && mover->PartId >= MCMover::FirstPartId && mover->PartId < MCMover::EndPartId &&
+            existing->PartId == mover->PartId)
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCMP: conflicting mover registration part={} existingIndex={} existingClass={} attemptedIndex={} attemptedClass={}",
+                mover->PartId, i, static_cast<int32_t>(existing->ObjectClass), NumMovers,
+                static_cast<int32_t>(mover->ObjectClass)));
+            Fatal(0, " Multiplayer roster contains two different movers for one authored part ");
+        }
+    }
+
+    const int32_t moverLimit = MoverCapacityForMode(CooperativeCampaign);
+    if (NumMovers < 0 || NumMovers >= moverLimit)
+    {
+        int32_t exists = -1;
+        int32_t active = -1;
+        if (Scenario() != nullptr && mover->PartId > 0 &&
+            static_cast<uint32_t>(mover->PartId) <= Scenario()->NumParts())
+        {
+            const auto& part = Scenario()->Parts[static_cast<size_t>(mover->PartId)];
+            exists = part.Exists;
+            active = part.Active;
+        }
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP: global mover capacity {} exceeded; attempted index={} part={} class={} commander={} exists={} active={} registered={}",
+            moverLimit, NumMovers, mover->PartId, static_cast<int32_t>(mover->ObjectClass), mover->CommanderId,
+            exists, active, NumMovers));
+        for (int32_t i = 0; i < NumMovers; ++i)
+        {
+            if (const auto existing = RosterMover(i))
+            {
+                int32_t existingExists = -1;
+                int32_t existingActive = -1;
+                if (Scenario() != nullptr && existing->PartId > 0 &&
+                    static_cast<uint32_t>(existing->PartId) <= Scenario()->NumParts())
+                {
+                    const auto& part = Scenario()->Parts[static_cast<size_t>(existing->PartId)];
+                    existingExists = part.Exists;
+                    existingActive = part.Active;
+                }
+                LogCooperativeCampaignDiagnostic(std::format(
+                    "MCMP: roster[{}] part={} class={} commander={} exists={} active={}", i, existing->PartId,
+                    static_cast<int32_t>(existing->ObjectClass), existing->CommanderId, existingExists,
+                    existingActive));
+            }
+        }
+        Fatal(0, CooperativeCampaign ? " Too many movers for co-op (capacity 80; see cooperative diagnostics) "
+                                     : " Too many movers for multiplay ");
     }
 
     MoverRoster[NumMovers] = mover;
@@ -329,22 +472,64 @@ void MCMultiPlayer::AddToMoverRoster(std::shared_ptr<MCMover> mover)
 
 void MCMultiPlayer::AddToPlayerMoverRoster(int32_t playerNumber, std::shared_ptr<MCMover> mover)
 {
+    if (playerNumber < 0 || playerNumber >= MaxLinkupPlayers || mover == nullptr)
+    {
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP: invalid player mover roster insertion player={} part={} class={}", playerNumber,
+            mover != nullptr ? mover->PartId : -1, mover != nullptr ? static_cast<int32_t>(mover->ObjectClass) : -1));
+        Fatal(0, " Invalid player mover roster insertion ");
+    }
     std::array<std::weak_ptr<MCMover>, MaxLocalMovers>& roster = PlayerMoverRoster[playerNumber];
     const auto free =
         std::ranges::find_if(roster, [](const std::weak_ptr<MCMover>& slot) { return LockObject(slot) == nullptr; });
-    Assert(free != roster.end(), 0, " MultiPlayer.addToPlayerMoverRoster: Too many local movers ");
-
-    if (free != roster.end())
+    if (free == roster.end())
     {
-        *free = mover;
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP: player mover roster capacity {} exceeded player={} attemptedPart={} class={}", MaxLocalMovers,
+            playerNumber, mover->PartId, static_cast<int32_t>(mover->ObjectClass)));
+        Fatal(0, " Player mover roster capacity exceeded ");
+        return;
     }
+    *free = mover;
+}
+
+bool MCMultiPlayer::AddPartObjectToRosters(const std::shared_ptr<MCGameObject>& object, bool playerPart,
+                                           int32_t commanderId)
+{
+    if (object == nullptr || !IsMoverClass(object->ObjectClass))
+    {
+        if (CooperativeCampaign && object != nullptr)
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCMP: part object {} of class {} is no mover; it stays off the mover roster (registered={})",
+                object->IdNumber, static_cast<int32_t>(object->ObjectClass), NumMovers));
+        }
+        return false;
+    }
+
+    const std::shared_ptr<MCMover> mover = std::static_pointer_cast<MCMover>(object);
+    AddToMoverRoster(mover);
+    if (playerPart)
+    {
+        AddToPlayerMoverRoster(commanderId, mover);
+
+        if (commanderId == CheckInId)
+        {
+            AddToLocalMovers(mover);
+        }
+    }
+    return true;
 }
 
 void MCMultiPlayer::AddToTurretRoster(std::shared_ptr<MCTurret> turret)
 {
-    if (NumTurrets == MaxTurrets)
+    if (NumTurrets >= TurretCapacityForMode(CooperativeCampaign))
     {
-        Fatal(0, " Too many turrets for multiplay ");
+        LogCooperativeCampaignDiagnostic(std::format("MCMP: turret roster capacity {} exceeded attemptedPart={}",
+                                                      TurretCapacityForMode(CooperativeCampaign), turret->PartId));
+        Fatal(0, CooperativeCampaign ? " Too many turrets for co-op (capacity 200; see cooperative diagnostics) "
+                                     : " Too many turrets for multiplay ");
+        return;
     }
 
     TurretRoster[NumTurrets] = turret;
@@ -354,7 +539,9 @@ void MCMultiPlayer::AddToTurretRoster(std::shared_ptr<MCTurret> turret)
 
 std::shared_ptr<MCMover> MCMultiPlayer::RosterMover(int32_t index) const
 {
-    return index >= 0 && index < NumMovers ? LockObject(MoverRoster[static_cast<size_t>(index)]) : nullptr;
+    return index >= 0 && index < MaxMovers && index < NumMovers
+               ? LockObject(MoverRoster[static_cast<size_t>(index)])
+               : nullptr;
 }
 
 std::shared_ptr<MCTurret> MCMultiPlayer::RosterTurret(int32_t index) const
@@ -399,6 +586,16 @@ int32_t MCMultiPlayer::AddArtilleryChunk(int32_t commanderId, int32_t strikeType
 int32_t MCMultiPlayer::AddMineChunk(int32_t tileRow, int32_t tileCol, int32_t teamId, int32_t mineState,
                                     int32_t explosionType)
 {
+    // Diagnostic (co-op): every mine laid (state 2), spent (1) or set off (3), so that a session's log can show
+    // whether a field the enemy walked around had been hit before. The mine's side: 0 the players', 1 the Clan's.
+    if (CooperativeCampaign)
+    {
+        LogCooperativeCampaignDiagnostic(
+            std::format("MCMP_MINE;event={};t={:.1f};mineSide={};tile=({},{});cell=({},{});explosion={}",
+                        mineState == 2 ? "laid" : mineState == 3 ? "set_off" : "spent", ScenarioTime, teamId,
+                        tileRow / 3, tileCol / 3, tileRow % 3, tileCol % 3, explosionType));
+    }
+
     MCWorldStateChunk chunk;
     chunk.BuildMine(tileRow, tileCol, teamId, mineState, explosionType);
     return AddWorldStateChunk(chunk);
@@ -426,6 +623,15 @@ int32_t MCMultiPlayer::AddLightOnFireChunk(MCGameObject& object, int32_t seconds
                 Fatal(0, " MultiPlayer.addLightOnFireChunk: bad fire victim ");
             }
         }
+    }
+
+    if (CooperativeCampaign)
+    {
+        chunk.Pack();
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP terrain-fire-send part={} class={} objectType={} seconds={} packedData={:#010x}", object.PartId,
+            static_cast<int32_t>(object.ObjectClass),
+            object.GetObjectType() != nullptr ? object.GetObjectType()->ObjTypeNum : -1, seconds, chunk.Data));
     }
 
     // A victim without a type queues the empty chunk (a mine at cell -1, -1).
@@ -459,6 +665,39 @@ int32_t MCMultiPlayer::AddWeaponHitChunk(MCGameObject& target, MCWeaponShotInfo&
 {
     MCWeaponHitChunk chunk = EmptyWeaponHitChunk();
     chunk.Build(target, shotInfo, hitFlag);
+
+    // Pack here before writing the diagnostic so the host record contains the actual wire word, just like the guest
+    // receive record. AddWeaponHitChunk packs again before queueing; packing the same decoded fields is idempotent.
+    chunk.Pack();
+
+    if (CooperativeCampaign && IsServer &&
+        (chunk.TargetType != 0 || target.ObjectClass == MCObjectClass::TerrainObject))
+    {
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP hit-send targetAddress={:#x} part={} class={} targetType={} targetId={} packedData={:#010x} damage={:.2f} refit={}",
+            reinterpret_cast<std::uintptr_t>(&target), target.PartId, static_cast<int32_t>(target.ObjectClass),
+            chunk.TargetType, chunk.TargetId, chunk.Data, chunk.Damage, chunk.Refit));
+    }
+    else if (CooperativeCampaign && IsServer && IsMoverClass(target.ObjectClass))
+    {
+        auto& mover = static_cast<MCMover&>(target);
+        const auto pilot = mover.GetPilot();
+        const auto objectType = target.GetObjectType();
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP mover-hit-send index={} part={} class={} objectType={} name={} pilot={} status={} disabled={} "
+            "destroyed={} packed={:#010x} damage={:.2f} cause={} location={} refit={} weapons={:.0f}/{:.0f} "
+            "wounds={:.2f} effectiveness={:.3f} at=({:.0f},{:.0f})",
+            mover.NetRosterIndex, mover.PartId, static_cast<int32_t>(target.ObjectClass),
+            objectType != nullptr ? objectType->ObjTypeNum : -1, mover.DebugStatus,
+            pilot != nullptr ? pilot->Name : std::string("<none>"), mover.Status,
+            static_cast<bool>(mover.IsDisabled()), static_cast<bool>(mover.IsDestroyed()), chunk.Data, chunk.Damage,
+            chunk.Cause, chunk.HitLocation, chunk.Refit, mover.WeaponEffectiveness, mover.MaxWeaponEffectiveness,
+            pilot != nullptr ? pilot->Wounds : -1.0f, pilot != nullptr ? mover.GetTotalEffectiveness() : -1.0f,
+            // Where the host has the unit as it is hit: with the guest's "at" on its mover-hit-receive line for the
+            // same hit, the two machines' places for one unit at one moment (the logs held no positions at all).
+            mover.GetPosition().X, mover.GetPosition().Y));
+    }
+
     return AddWeaponHitChunk(chunk);
 }
 
@@ -577,6 +816,153 @@ int32_t MCMultiPlayer::ProcessReceiveList() const
     return 0;
 }
 
+void MCMultiPlayer::PumpNetworkTransport() const
+{
+    if (SessionManager != nullptr && SessionManager->DirectPlay != nullptr)
+    {
+        SessionManager->DirectPlay->Pump();
+    }
+}
+
+std::string MCMultiPlayer::PauseRefusal() const
+{
+    if (!CooperativeCampaign || !InMission || Scenario() == nullptr)
+    {
+        return "no co-op mission is running";
+    }
+
+    if (EventsToMissionResultsScreen != 0)
+    {
+        return "the mission is on its results screen";
+    }
+
+    if (Turn <= 0 || Scenario()->StartingUp)
+    {
+        return std::format("the mission is still starting up (turn {})", Turn);
+    }
+
+    // The member ScenarioResult is the guests' copy of the host's result; the global is this machine's.
+    if (ScenarioResult != 0 || ::ScenarioResult != 0)
+    {
+        return std::format("the mission already has a result (shared {}, local {})", ScenarioResult, ::ScenarioResult);
+    }
+
+    if (Mission() != nullptr && Mission()->EndScenarioRequested != 0)
+    {
+        return "the end of the mission was requested";
+    }
+
+    return {};
+}
+
+std::string MCMultiPlayer::HostPauseRefusal() const
+{
+    if (std::string refusal = PauseRefusal(); !refusal.empty())
+    {
+        return refusal;
+    }
+
+    if (SessionManager == nullptr)
+    {
+        return "no session";
+    }
+
+    // A guest that is still loading, or stuck loading, cannot take the pause; wait until each has reported.
+    const uint32_t myId = SessionManager->MyPlayer()->Id;
+
+    for (const uint32_t playerId : Match.TeamPlayerIds(true, HostID))
+    {
+        if (playerId == myId || CampaignDepartedPlayers.contains(playerId) || CampaignStartupDone.contains(playerId))
+        {
+            continue;
+        }
+
+        const std::shared_ptr<MCFidpPlayer> player = SessionManager->GetPlayer(playerId);
+        return std::format("waiting for {} to finish starting the mission",
+                           player != nullptr ? player->Name : std::format("player {}", playerId));
+    }
+
+    return {};
+}
+
+bool MCMultiPlayer::ToggleCampaignPause()
+{
+    if (!CooperativeCampaign || !IsHost || SessionManager == nullptr)
+    {
+        return false;
+    }
+
+    // One toggle per half second: a double tap or a stuck key cannot flood the guests or flip it straight back.
+    constexpr uint32_t cooldownMs = 500;
+    const uint32_t now = MCPort::Milliseconds();
+
+    if (CampaignPauseToggled && now - CampaignPauseToggledMs < cooldownMs)
+    {
+        return false;
+    }
+
+    const bool pause = !GamePaused;
+
+    if (pause)
+    {
+        // Say why nothing happened: a press that does nothing otherwise looks like a broken key.
+        if (const std::string refusal = HostPauseRefusal(); !refusal.empty())
+        {
+            LogCooperativeCampaignDiagnostic(std::format("MCMP: pause refused: {}", refusal));
+            return false;
+        }
+    }
+
+    return SendCampaignPause(pause) == 0;
+}
+
+void MCMultiPlayer::ApplyCampaignPause(bool paused)
+{
+    if (paused == GamePaused)
+    {
+        return;
+    }
+
+    const uint32_t now = MCPort::Milliseconds();
+
+    if (paused)
+    {
+        CampaignPauseStartedMs = now;
+        GamePaused = true;
+        LogCooperativeCampaignDiagnostic(
+            std::format("MCMP: mission paused on {} sequence={} time={:.1f}",
+                        SessionManager != nullptr ? SessionManager->MyPlayer()->Name : std::string("?"),
+                        CampaignPauseSequence, ActualTime));
+        return;
+    }
+
+    GamePaused = false;
+
+    // The mission clock follows the wall clock, and so do the scripts' timers, so both are moved on by the time spent
+    // paused: weapons, objectives and timed spawns resume with what they had left.
+    const uint32_t pausedMs = now - CampaignPauseStartedMs;
+
+    if (Scenario() != nullptr)
+    {
+        Scenario()->ShiftMissionClock(pausedMs);
+    }
+
+    if (HasGuiSystem() && GuiSystem().TimerManager != nullptr)
+    {
+        GuiSystem().TimerManager->ShiftRealTimeTimers(CampaignPauseStartedMs, pausedMs);
+    }
+
+    LogCooperativeCampaignDiagnostic(
+        std::format("MCMP: mission resumed on {} sequence={} pausedMs={} time={:.1f}",
+                    SessionManager != nullptr ? SessionManager->MyPlayer()->Name : std::string("?"),
+                    CampaignPauseSequence, pausedMs, ActualTime));
+}
+
+void MCMultiPlayer::ClearCampaignPause()
+{
+    ApplyCampaignPause(false);
+}
+
 int MCMultiPlayer::PlayersInSession() const
 {
     return static_cast<int>(SessionManager->GetPlayers(nullptr).size());
@@ -600,9 +986,78 @@ bool MCMultiPlayer::IsMyTeammate(uint32_t playerID) const
     return players.has_value() && std::ranges::contains(*players, playerID);
 }
 
+bool MCMultiPlayer::IsCampaignParticipant(uint32_t playerID) const
+{
+    if (!CooperativeCampaign || SessionManager == nullptr || HostID == 0)
+    {
+        return false;
+    }
+
+    const std::shared_ptr<MCFidpPlayer> player = SessionManager->GetPlayer(playerID);
+    if (player == nullptr || !player->HasPlayerNumber || player->PlayerNumber < 0 ||
+        static_cast<size_t>(player->PlayerNumber) >= PlayerCheckedIn.size())
+    {
+        return false;
+    }
+
+    // Use the synchronized match roster anchored to the host. HomeTeamGroupID can differ between peers; that
+    // session-level PvP group must not decide who participates in a shared campaign.
+    const std::vector<uint32_t> participants = Match.TeamPlayerIds(true, HostID);
+    return std::ranges::contains(participants, playerID);
+}
+
 bool MCMultiPlayer::AllPlayersCheckedIn()
 {
-    return std::ranges::all_of(SessionManager->GetPlayers(nullptr),
+    const auto& players = SessionManager->GetPlayers(nullptr);
+    const std::optional<std::vector<uint32_t>> cooperativePlayers =
+        CooperativeCampaign ? std::optional(Match.TeamPlayerIds(true, HostID)) : std::nullopt;
+    if (CooperativeCampaign)
+    {
+        for (const auto& player : players)
+        {
+            const bool validNumber = player->HasPlayerNumber && player->PlayerNumber >= 0 &&
+                                     static_cast<size_t>(player->PlayerNumber) < PlayerCheckedIn.size();
+            const int32_t checkedInPlayer = validNumber ? PlayerCheckedIn[static_cast<size_t>(player->PlayerNumber)] : 0;
+            const bool onCooperativeTeam = cooperativePlayers.has_value() &&
+                                           std::ranges::contains(*cooperativePlayers, player->Id);
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCMP: ready roster player name={} id={} hasNumber={} playerNumber={} checkedInPlayer={} "
+                "cooperativeTeammate={}",
+                player->Name, player->Id, player->HasPlayerNumber, player->PlayerNumber, checkedInPlayer,
+                onCooperativeTeam));
+        }
+
+        // Campaign co-op waits for the shared home force. A session may also enumerate players outside that force;
+        // they do not participate in this mission and must not hold the campaign at Logistics.
+        if (!cooperativePlayers.has_value() || cooperativePlayers->empty() ||
+            !std::ranges::contains(*cooperativePlayers, HostID))
+        {
+            LogCooperativeCampaignDiagnostic("MCMP: no host-anchored cooperative roster for ready check");
+            return false;
+        }
+
+        return std::ranges::all_of(*cooperativePlayers,
+                                   [this](uint32_t playerId)
+                                   {
+                                       // A player who joined and then left no longer holds the others at Logistics.
+                                       if (CampaignDepartedPlayers.contains(playerId))
+                                       {
+                                           return true;
+                                       }
+
+                                       const std::shared_ptr<MCFidpPlayer> player = SessionManager->GetPlayer(playerId);
+                                       if (player == nullptr || !player->HasPlayerNumber || player->PlayerNumber < 0 ||
+                                           static_cast<size_t>(player->PlayerNumber) >= PlayerCheckedIn.size())
+                                       {
+                                           return false;
+                                       }
+
+                                       return PlayerCheckedIn[static_cast<size_t>(player->PlayerNumber)] ==
+                                              static_cast<int32_t>(playerId);
+                                   });
+    }
+
+    return std::ranges::all_of(players,
                                [this](const auto& player)
                                {
                                    if (!player->HasPlayerNumber)
@@ -616,8 +1071,51 @@ bool MCMultiPlayer::AllPlayersCheckedIn()
                                });
 }
 
+std::pair<int32_t, int32_t> MCMultiPlayer::CampaignResultsReadiness() const
+{
+    if (!CooperativeCampaign || SessionManager == nullptr)
+    {
+        return {0, 0};
+    }
+
+    const std::optional<std::vector<uint32_t>> teammates = PlayersOnHomeTeam();
+    if (!teammates.has_value())
+    {
+        return {0, 0};
+    }
+
+    int32_t readyCount = 0;
+    int32_t playerCount = 0;
+    for (const std::shared_ptr<MCFidpPlayer>& player : SessionManager->GetPlayers(nullptr))
+    {
+        if (!player->HasPlayerNumber || !std::ranges::contains(*teammates, player->Id) || player->PlayerNumber < 0 ||
+            static_cast<size_t>(player->PlayerNumber) >= CampaignResultsReady.size())
+        {
+            continue;
+        }
+
+        playerCount++;
+        readyCount += CampaignResultsReady[static_cast<size_t>(player->PlayerNumber)] ? 1 : 0;
+    }
+
+    return {readyCount, playerCount};
+}
+
+bool MCMultiPlayer::AllCampaignResultsReady() const
+{
+    const auto [readyCount, playerCount] = CampaignResultsReadiness();
+    return playerCount > 0 && readyCount == playerCount;
+}
+
 void MCMultiPlayer::SwitchServers()
 {
+    // The campaign host owns both simulation and company state. The legacy latency-based migration can split those
+    // roles across machines, so cooperative sessions retain their configured host for the session lifetime.
+    if (Cooperative || CooperativeCampaign || GameConfiguration.Cooperative || GameConfiguration.CooperativeCampaign)
+    {
+        return;
+    }
+
     if (IsServer)
     {
         SessionManager->SwitchServers();
@@ -654,6 +1152,12 @@ void MCMultiPlayer::PlayerLeftGame(uint32_t playerID)
         NumLanPlayers--;
     }
 
+    if (CooperativeCampaign)
+    {
+        // The ready check must not wait for a player who has gone.
+        CampaignDepartedPlayers.insert(playerID);
+    }
+
     if (EventsToMissionResultsScreen != 0)
     {
         return;
@@ -666,6 +1170,8 @@ void MCMultiPlayer::PlayerLeftGame(uint32_t playerID)
         HostID = SessionManager->ServerID;
         HostLeft = true;
         IsHost = SessionManager->IsHost;
+        // Nobody is left to resume a pause the old host started.
+        ClearCampaignPause();
     }
 
     if (SessionManager->IsHost)
@@ -694,7 +1200,12 @@ void MCMultiPlayer::PlayerLeftGame(uint32_t playerID)
 
     ServerID = SessionManager->ServerID;
 
-    if (!LaunchedFromLobby ? NumPlayers() < 2 : NumPlayers() == 2)
+    const int32_t minimumPlayers = CooperativeCampaign ? 1 : 2;
+    const bool belowMinimum = CooperativeCampaign
+                                  ? NumPlayers() < minimumPlayers
+                                  : (!LaunchedFromLobby ? NumPlayers() < minimumPlayers
+                                                        : NumPlayers() == minimumPlayers);
+    if (belowMinimum)
     {
         Mission()->EndScenarioRequested = 1;
     }
@@ -704,6 +1215,16 @@ void MCMultiPlayer::PlayerLeftGame(uint32_t playerID)
         if (IsServer && !wasServer)
         {
             TakeOverMovers(*this);
+        }
+
+        // A co-op player who leaves mid-mission: the host takes over the units that player commanded, so nobody's
+        // units are left with no one able to order them.
+        if (CooperativeCampaign && wasServer)
+        {
+            if (const auto leaver = SessionManager->GetPlayer(playerID); leaver != nullptr)
+            {
+                TakeOverDepartedCampaignUnits(leaver->PlayerNumber);
+            }
         }
 
         return;
@@ -762,6 +1283,41 @@ void MCMultiPlayer::LeaveSession()
     InitStartupParameters();
 }
 
+void MCMultiPlayer::ResetScenarioRosters()
+{
+    NumLocalMovers = 0;
+    NumMovers = 0;
+    NumTurrets = 0;
+    PlayerMoverRoster = {};
+    MoverRoster.fill({});
+    TurretRoster.fill({});
+    NextMoverUpdateTime = 0.0f;
+    MoverUpdateSequence = 0;
+    NextTurretUpdateTime = 0.0f;
+    TurretUpdateSequence = 0;
+    NextWorldStateUpdateTime = 0.0f;
+    WeaponHitChunks.clear();
+    WorldStateChunks.clear();
+    PendingCampaignPilotResults.clear();
+    CampaignPilotResultsGathered = false;
+    ActiveCampaignMissionInstance = 0;
+    CampaignObjectiveUpdateSequence = 0;
+    LastCampaignObjectiveUpdateSequence = 0;
+    CampaignObjectiveResultsReceived = false;
+    _CampaignObjectiveResourcePointsEarned = 0;
+    CampaignCapturedCrateParts.clear();
+    // A new mission never starts paused.
+    GamePaused = false;
+    CampaignPauseSequence = 0;
+    CampaignPauseToggled = false;
+    CampaignStartupDone.clear();
+    CampaignStartupReported = false;
+    CampaignUnitTransferSequence = 0;
+    CampaignTransferSlots = {};
+    CampaignTradedParts.clear();
+    CampaignAbsentTakeoverPending = false;
+}
+
 void MCMultiPlayer::ResetForNewGame()
 {
     if (HomeTeamGroupID != 0)
@@ -771,27 +1327,45 @@ void MCMultiPlayer::ResetForNewGame()
 
     HomeTeamGroupID = 0;
     EnemyTeamGroupID = 0;
-    NumLocalMovers = 0;
-    NumMovers = 0;
-    NumTurrets = 0;
+    ResetScenarioRosters();
     HandleOwnMessages = false;
     HostLeft = false;
     HomeTeam = -1;
+    CampaignPurchaseRequestID = 0;
+    CampaignPurchaseSequence = 0;
+    LastCampaignPurchaseSequence = 0;
+    CampaignUnitProfileTransferID = 0;
+    CampaignUnitProfileTransfers.clear();
+    CampaignMechSalvageTransferID = 0;
+    CampaignMechSalvageTransfers.clear();
+    PendingCampaignPilotResults.clear();
+    CampaignPilotResultsGathered = false;
+    CampaignMissionInstanceCounter = 0;
+    ActiveCampaignMissionInstance = 0;
+    CampaignObjectiveUpdateSequence = 0;
+    LastCampaignObjectiveUpdateSequence = 0;
+    CampaignObjectiveResultsReceived = false;
+    _CampaignObjectiveResourcePointsEarned = 0;
+    CooperativeCampaignSaveTransfer.clear();
+    CooperativeCampaignSaveTransferName.clear();
+    CooperativeCampaignSaveTransferFingerprint = 0;
+    CooperativeCampaignSaveTransferPurpose = 0;
+    CooperativeCampaignSaveExpectedSize = 0;
+    CooperativeCampaignSaveReceivedSize = 0;
+    CooperativeCampaignSaveReceived = false;
+    CooperativeCampaignIdentitySaveReceived = false;
+    CooperativeCampaignProtocolCompatible = false;
+    CooperativeCampaignIdentitySaveFingerprint = 0;
+    CooperativeCampaignIdentitySaveName.clear();
+    CooperativeCampaignAdvancePending = false;
+    CampaignResultsReady.fill(false);
+    ApplyingCampaignPurchaseCommit = false;
     PlayerCheckedIn.fill(0);
-    PlayerMoverRoster = {};
     InLogistics = false;
     InMission = false;
     PrepareScenarioReceived = false;
     ScenarioResult = 0;
-    MoverRoster.fill({});
     PlayerTeams = {};
-    NextMoverUpdateTime = 0.0f;
-    MoverUpdateSequence = 0;
-    NextTurretUpdateTime = 0.0f;
-    TurretUpdateSequence = 0;
-    NextWorldStateUpdateTime = 0.0f;
-    WeaponHitChunks.clear();
-    WorldStateChunks.clear();
 }
 
 void MCMultiPlayer::InitStartupParameters()
@@ -810,6 +1384,35 @@ void MCMultiPlayer::InitStartupParameters()
     HostLeft = false;
     IsHost = false;
     IsServer = false;
+    CampaignPurchaseRequestID = 0;
+    CampaignPurchaseSequence = 0;
+    LastCampaignPurchaseSequence = 0;
+    CampaignUnitProfileTransferID = 0;
+    CampaignUnitProfileTransfers.clear();
+    CampaignMechSalvageTransferID = 0;
+    CampaignMechSalvageTransfers.clear();
+    PendingCampaignPilotResults.clear();
+    CampaignPilotResultsGathered = false;
+    CampaignMissionInstanceCounter = 0;
+    ActiveCampaignMissionInstance = 0;
+    CampaignObjectiveUpdateSequence = 0;
+    LastCampaignObjectiveUpdateSequence = 0;
+    CampaignObjectiveResultsReceived = false;
+    _CampaignObjectiveResourcePointsEarned = 0;
+    CooperativeCampaignSaveTransfer.clear();
+    CooperativeCampaignSaveTransferName.clear();
+    CooperativeCampaignSaveTransferFingerprint = 0;
+    CooperativeCampaignSaveTransferPurpose = 0;
+    CooperativeCampaignSaveExpectedSize = 0;
+    CooperativeCampaignSaveReceivedSize = 0;
+    CooperativeCampaignSaveReceived = false;
+    CooperativeCampaignIdentitySaveReceived = false;
+    CooperativeCampaignProtocolCompatible = false;
+    CooperativeCampaignIdentitySaveFingerprint = 0;
+    CooperativeCampaignIdentitySaveName.clear();
+    CooperativeCampaignAdvancePending = false;
+    CampaignResultsReady.fill(false);
+    ApplyingCampaignPurchaseCommit = false;
     CheckInId = -1;
     NumLanPlayers = 1;
     HomeTeam = -1;

@@ -18,6 +18,7 @@ Bugs that have an impact on how the game *plays* may remain in the game, and are
     - [Keyboard](#keyboard)
     - [Sound](#sound)
     - [Multiplayer](#multiplayer)
+    - [Cooperative Campaign](#cooperative-campaign)
     - [Files and Saves](#files-and-saves)
     - [Mission Editor](#mission-editor)
   - [Bug Fixes](#bug-fixes)
@@ -111,6 +112,76 @@ Bugs that have an impact on how the game *plays* may remain in the game, and are
   Once everyone has joined, the game goes straight from "Waiting for Players" to the mech bay, without the ready room or
   the map selector. See the [README](README.md#premade-matches).
 
+### Cooperative Campaign
+
+In a cooperative campaign, up to three players share one campaign company and play its missions together. The host
+starts it with `-coop-campaign` and the others join the host.
+
+- With three players, each player has one force group on the deployment screen: the host Group 1, the second player
+  Group 2 and the third player Group 3. With two players the twelve slots are shared out evenly instead: the host has
+  Group 1 and the first two slots of Group 2, and the second player has the last two slots of Group 2 and Group 3.
+  Players can only place units in their own slots, and the host checks this when the force launches.
+- On the briefing map each player's drop zone is a numbered box in that player's colour, two-coloured where two players
+  share a zone. The boxes are kept apart so they never overlap; a box pushed off its zone is joined back to it by a short
+  line. The original single-player and multiplayer markers are unchanged.
+- The units of a cooperative campaign count by the weight classes the shops and the mech bay show: 35 tons is light,
+  55 tons medium and 75 tons heavy, and assault starts at 80 tons. Enemy mechs, and every other mode, keep the
+  original game's boundaries of 35, 55 and 75 tons.
+- The host can pause a running mission for everyone with the ~ key (the key left of 1, with or without Shift), and
+  resume it with ~ again. The screen darkens while paused and the mission picks up where it left off, with weapons and
+  timers keeping the time they had left. Only the host can pause; it cannot start once the mission is ending.
+- Ammo trucks and refit (repair) trucks serve any friendly unit, not only your own: another player's mechs and
+  vehicles, an ally's, and captured ones. An ammo truck still restores ammunition only, and a truck does not
+  repair a destroyed unit. Repair bays already served every friendly unit.
+- A refit truck or an ammo truck cannot itself be repaired or resupplied, by another truck, by a repair bay or by
+  itself: its refit points are its armor, and the damage it takes is what its work costs. Its card in the shop says
+  "UNABLE TO REPAIR!", and the wrench only shows over units that truck can serve. A truck does not call that it is
+  under attack while it works, only when it is shot at.
+- The refit truck and the ammo truck are sold only in the first mission of each operation (MIS0101, MIS0201, MIS0301,
+  MIS0401 and MIS0501), one of each, and not at all in the missions between. Selling a unit back never puts it on the
+  shop's shelf again.
+- The MCX expansion campaign can be played cooperatively too. The host starts it from the main menu's MCX button (or
+  loads an MCX save in the lobby, which switches the party to that campaign), and the MCX shop sells the same 23 vehicles as the
+  original campaign's, on the same schedule stretched over its 12 missions (all of them on sale by MCX0301). In MCX0202 and MCX0204 the units that withdraw (the supply
+  convoys and the limousine) leave the map at the exits their scripts send them to, not when they leave the host's
+  screen.
+- Drop points that put units in forest or on other impassable ground were moved to open ground in the missions where
+  the game's own placement of the second and third group fell on it (MIS0102, 0103, 0105, 0201, 0202, 0305, 0401, 0502,
+  MCX0101 and MCX0103).
+- Elementals can be shot, and ordered to be shot, by every player: the host now tells the other players when an
+  elemental is hit, so it no longer dies on the host alone while it still stands on everyone else's screen.
+- Missions with many turrets can be played cooperatively. A cooperative campaign now takes up to 200 turrets (the
+  original game's limit for a single-player map) instead of the 64 of a multiplayer map, which stopped MCX0204 (72 turrets) with
+  "Too many turrets for multiplay"; MCX0301, MCX0304 and MIS0507 (73, 105 and 87) needed it too.
+- When the last mission of a cooperative campaign is won, every player now goes on to the victory movie. Before, only
+  the host did, and the guests stayed on the mission results screen.
+- A unit handed to another player in a cooperative mission keeps its weapon range circles and queued waypoint
+  markers for its new player. They were only drawn for the unit's original owner.
+- Enemy mechs with jump jets can now jump in a cooperative campaign, as they do in the single-player campaign. They
+  used to plan only walking routes, so a jump-jet enemy across a river (MCX0304's Mad Cat J and Nova Cat J)
+  stood on the bank.
+- MCX0302's drop weight in a cooperative campaign is 75 tons instead of the authored 70, so three players have a
+  little more to field between them.
+- MCX0301 no longer hands the host three "Clan Elite" mechs that the mission never creates (an authored leftover parked
+  off the map), and clicking the icon of a unit that does not exist no longer crashes the game. A guest whose host drops
+  out in the middle of a mission no longer crashes while the game writes the results or goes back to the main
+  screen.
+- A cooperative campaign now plays at the host's difficulty setting. Easy and Hard used to change only the salvage
+  chance there; they now scale gunnery and weapon damage for both sides as in the single-player campaign. The host
+  tells the guests its setting: a guest's Preferences show the host's difficulty for the session and cannot change
+  it, and the guest's own setting comes back when the session ends.
+- Guests in a cooperative campaign see the host's game sooner. The host now tells them where units are five times a
+  second and what was fired and hit three times a second, the original game's LAN settings, instead of the modem-era
+  three times a second and once every three quarters of a second. The host still decides everything; a
+  `[Multiplayer]` block in the host's `prefs.cfg` can still set other values.
+- A cooperative campaign's briefing screen opens on the mission briefing instead of the chat; the chat is still on its
+  tab and its button still blinks when someone writes. A cooperative mission itself has no chat: its bottom tab is the
+  salvage list (Alt+S), the tab no longer reads "Chat" when the mission starts, and the chat key (Enter) does
+  nothing there. Other multiplayer games keep their chat.
+- The host's mission test commands in a cooperative campaign ("/" to reveal the map and every enemy, Ctrl+Alt+right-click
+  to destroy an enemy mech's cockpit, Right Shift+right-click to kill an enemy or a structure) now work only when the
+  game is started with `-coop-test-commands`. The co-op launchers do not pass it, so a normal game has none of them.
+
 ### Files and Saves
 
 - The game reads its data from your MechCommander Gold folder and never writes to it. See the
@@ -186,6 +257,8 @@ Bugs that have an impact on how the game *plays* may remain in the game, and are
 - Cancelling out of the network screens no longer fills the selected game with unrelated values.
 - Loading a campaign that replaces a mech no longer leaves the repair screen pointing at the deleted mech.
 - A vehicle crew name of 9 or more characters no longer overwrites the vehicle's speed, structure and armor.
+- In a cooperative campaign, a component with no spares left can no longer be dragged out of the mech bay's inventory
+  onto a mech, which took its count below zero.
 - Empty inventories, and items with fewer copies than their count, no longer crash the inventory.
 - The briefing no longer crashes on a mech without a pilot or engine, or on a missing movie.
 - The mission results no longer crash without a best pilot, and no longer overflow when they find more pilots than they
@@ -230,6 +303,16 @@ Bugs that have an impact on how the game *plays* may remain in the game, and are
 - A message too big for the receive buffer is dropped. In the original it stopped every later message from arriving.
 - The host turns away floods of connections, drops connections that never join, and answers only so many LAN searches
   each second, so it can't be used to flood another machine.
+- In a cooperative campaign, a guest's Ready button could stop working after the host moved units on the deployment
+  screen: the guest showed as not ready while the host still counted it ready, and later clicks were ignored. The host
+  now clears its own ready marks when it changes the deployment, and answers a repeated request with where it stands.
+- In a cooperative campaign, pressing Ready no longer re-sends every unit's loadout to the host, which rejected all but
+  the first and reset the rest. Only the units that changed are sent, and several changed units are all accepted.
+- In a cooperative campaign, a guest that went on to the next mission without restarting the session never started it:
+  the previous mission's win was carried over as the new mission's result, so the guest sat at the start-up countdown
+  while the host played. A guest's copy of the host's result is now cleared when a mission starts.
+- In a cooperative campaign, a refit or ammo truck's work now completes on every player's screen: an ammo truck restores
+  ammunition on a guest's machine instead of repairing armor, and the wrench no longer stays over a finished unit.
 
 ### Graphics and Text
 
@@ -368,6 +451,8 @@ These bugs are in the original MechCommander Gold. Some of these bugs are kept o
 - Terrain fires of 64 seconds or more go out early on the clients.
 - A client's orders only sort the units into formation when group 3 is part of the order.
 - Turrets aiming at buildings aim at a random unit, or at nothing, on the clients.
+- In a cooperative campaign, a guest whose host quits in the middle of a mission crashes instead of returning to the
+  menu.
 
 ### Mission Scripts (Modding)
 

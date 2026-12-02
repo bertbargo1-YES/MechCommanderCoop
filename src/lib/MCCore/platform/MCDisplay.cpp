@@ -2,6 +2,7 @@
 #include "platform/MCDisplay.h"
 #include "main/MCGameContext.h"
 #include "platform/MCFileSystem.h"
+#include "platform/MCFrameLog.h"
 #include "platform/MCRenderer.h"
 #include "platform/MCSdlPresenter.h"
 #include "platform/MCVulkanPresenter.h"
@@ -612,15 +613,22 @@ std::vector<MCUnderlay> MCDisplay::ScreenUnderlays() const
 
 bool MCDisplay::SetFullscreen(bool fullscreen)
 {
-    if (!SDL_SetWindowFullscreen(_Window.get(), fullscreen))
+    // Each step is named for the stall watch (MCFrameLog): a guest's log twice ended right after a screen switch.
+    if (MCFrameLog::Scope part("screen switch: SDL_SetWindowFullscreen");
+        !SDL_SetWindowFullscreen(_Window.get(), fullscreen))
     {
+        SDL_Log("MCWindow: the switch to %s was refused: %s", fullscreen ? "full screen" : "a window", SDL_GetError());
         return false;
     }
 
-    SDL_SyncWindow(_Window.get());
+    if (MCFrameLog::Scope part("screen switch: SDL_SyncWindow"); true)
+    {
+        SDL_SyncWindow(_Window.get());
+    }
 
     if (!fullscreen)
     {
+        MCFrameLog::Scope part("screen switch: window resize");
         ResizeWindowToScale();
     }
 

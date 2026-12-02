@@ -8,8 +8,10 @@
 #include "gui/MCGuiScrollTextObject.h"
 #include "iface/MCTacticalInterface.h"
 #include "lib/MCMsvcSort.h"
+#include "main/MCLogVehicle.h"
 #include "main/MCMissionGlobals.h"
 #include "main/MCGameStrings.h"
+#include "network/MCMultiPlayer.h"
 #include "mission/MCMission.h"
 #include "mission/MCScenario.h"
 #include "object/MCArtillery.h"
@@ -163,6 +165,37 @@ namespace
         return LoadGameString(id, 0xfe);
     }
 
+    /// <summary>
+    /// The weight class word of the info page's name line: light under 40 tons, medium under 60, heavy under 80, else
+    /// assault, as the string table gives it (cut to 9 characters).
+    /// </summary>
+    std::string InfoWeightClassText(int32_t tonnage)
+    {
+        uint32_t classId = 0x85;
+
+        if (tonnage < 0x28)
+        {
+            classId = 0x82;
+        }
+        else if (tonnage < 0x3c)
+        {
+            classId = 0x83;
+        }
+        else if (tonnage < 0x50)
+        {
+            classId = 0x84;
+        }
+
+        std::string weightClass = TableString(classId);
+
+        if (weightClass.size() > 9)
+        {
+            weightClass.resize(9);
+        }
+
+        return weightClass;
+    }
+
     /// <summary>Writes <paramref name="text"/> in <paramref name="font"/> at (<paramref name="x"/>, <paramref name="y"/>).</summary>
     void WriteText(MCGuiFont& font, MCPane& pane, int32_t x, int32_t y, std::string text)
     {
@@ -275,27 +308,7 @@ auto MCTacticalMap::DrawInfoPage() -> void
 
         // "<name> <weight class> <tons>".
         const auto tonnage = static_cast<int32_t>(obj->GetTonnage());
-        uint32_t classId = 0x85;
-
-        if (tonnage < 0x28)
-        {
-            classId = 0x82;
-        }
-        else if (tonnage < 0x3c)
-        {
-            classId = 0x83;
-        }
-        else if (tonnage < 0x50)
-        {
-            classId = 0x84;
-        }
-
-        std::string weightClass = TableString(classId);
-
-        if (weightClass.size() > 9)
-        {
-            weightClass.resize(9);
-        }
+        const std::string weightClass = InfoWeightClassText(tonnage);
 
         // The original's line held 63 characters.
         std::string line =
@@ -305,14 +318,35 @@ auto MCTacticalMap::DrawInfoPage() -> void
     }
     else if (obj->ObjectClass == MCObjectClass::GroundVehicle)
     {
-        FillBox(6, 0x2a, 0x88, 0x4c, 0x10);
+        const auto vehicle = std::static_pointer_cast<MCGroundVehicle>(LockObject(InfoObject));
+
+        // A co-op campaign vehicle with a campaign pilot (yours) has the pilot's card above it, as a mech has: the
+        // picture, callsign, rank, skill bars and health. Any other vehicle's area stays blank, as the original's.
+        if (showPilot && vehicle != nullptr && vehicle->HasCampaignPilot && pilot != nullptr)
+        {
+            DrawPilot(*pilot);
+        }
+        else
+        {
+            FillBox(6, 0x2a, 0x88, 0x4c, 0x10);
+        }
+
         std::string line(mover->GetIfaceName());
+
+        // Co-op campaign: the vehicle's weight class and tonnage, as a mech's line has ("Shrek Assault 80T"). The
+        // class is the only extra word, so the longest names (the carriers, the trucks) still fit the panel.
+        if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+            multiplayer != nullptr && multiplayer->CooperativeCampaign)
+        {
+            const auto tonnage = static_cast<int32_t>(obj->GetTonnage());
+            line = std::format("{} {} {}T", line, InfoWeightClassText(tonnage), tonnage);
+        }
+
         line.resize(std::min<size_t>(line.size(), 63));
         // Measured in greenFont, written in blueFont (as the original).
         WriteText(*BlueFont, Port().Frame(), 0x47 - TextWidth(*GreenFont, line) / 2, 0x54, line);
 
         // The passengers, with their pictures.
-        const auto vehicle = std::static_pointer_cast<MCGroundVehicle>(LockObject(InfoObject));
         int32_t shown = 0;
         int32_t xPos = 10;
 
@@ -444,6 +478,19 @@ auto MCTacticalMap::DrawMapPage() -> void
     }
 
     DrawObjects();
+    DrawPings();
+}
+
+auto MCTacticalMap::DrawPings() -> void
+{
+    // Yellow (the palette index the sensor rings use for yellow), a little larger than a unit's dot.
+    constexpr uint8_t Yellow = 0xf2;
+
+    for (const MCMapPings::Ping& ping : Pings.Live(MCPort::Milliseconds()))
+    {
+        const auto [xPos, yPos] = MapPixel(*this, MCVector3D(ping.X, ping.Y, 0.0f));
+        AGEllipseFill(MapPane, xPos, yPos, 3, 3, Yellow);
+    }
 }
 
 auto MCTacticalMap::DrawObjects() -> void
@@ -473,6 +520,20 @@ auto MCTacticalMap::DrawObjects() -> void
     // The sensor contacts: a dot (dark when not identified), and with the ranges on, the unit's sensor range.
     const int32_t homeAlignment = HomeTeam()->Alignment;
     std::vector<std::shared_ptr<MCBigGameObject>> contacts = HomeTeam()->GetSensorContacts();
+
+    if (DisplayAllContacts)
+    {
+        // The co-op host's reveal cheat: list every enemy mover, not only those the team's sensors hold.
+        contacts.clear();
+
+        for (const std::shared_ptr<MCMover>& enemy : ClanTeam()->GetRoster())
+        {
+            if (enemy != nullptr && enemy->GetExists() != 0)
+            {
+                contacts.push_back(enemy);
+            }
+        }
+    }
 
     for (const std::shared_ptr<MCBigGameObject>& obj : contacts)
     {

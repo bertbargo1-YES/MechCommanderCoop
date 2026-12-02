@@ -6,6 +6,7 @@
 #include "logistics/MCGenericScreen.h"
 #include "logistics/MCLoadSaveMenu.h"
 #include "logistics/MCLogDialogButton.h"
+#include "logistics/MCLogMenus.h"
 #include "logistics/MCRegistrySettings.h"
 #include "logistics/MCReusableDialog.h"
 #include "main/MCLogistics.h"
@@ -137,6 +138,67 @@ void DoExit()
     }
 
     GlobalLog()->SetUpMainScreen(false);
+}
+
+namespace
+{
+    /// <summary>Starts the party's new campaign from start file <paramref name="startFile"/> (its Planet picks the campaign).</summary>
+    void StartCooperativeCampaignFrom(std::string_view startFile)
+    {
+        std::string error;
+        const bool started = GlobalLog()->LoadCooperativeCampaignInSession(startFile, ".pkk", true, error);
+
+        if (!error.empty())
+        {
+            ShowMenuMessage(error);
+        }
+
+        if (started)
+        {
+            SoundSystem()->PlayDigitalMusic(0x16, true);
+        }
+    }
+
+    /// <summary>Asks the host to confirm a new party campaign; OK runs <paramref name="start"/>.</summary>
+    void ConfirmNewCooperativeCampaign(std::string_view text, void (*start)())
+    {
+        MCReusableDialog& dialog = *GlobalLog()->MessageDialog;
+        dialog.SetText(text);
+        dialog.SetTwoButton(true);
+        dialog.Callback = nullptr;
+        dialog.OkButton->SetUpPicture("bh_okay.tga");
+        dialog.OkButton->SetDownPicture("bg_okay.tga");
+        dialog.OkButton->Disabled = false;
+        dialog.OkButton->Callback().SetExec(start);
+        dialog.CancelButton->SetUpPicture("bh_cancl.tga");
+        dialog.CancelButton->SetDownPicture("bg_cancl.tga");
+        dialog.CancelButton->Disabled = false;
+        dialog.Activate();
+    }
+}
+
+void StartNewCooperativeCampaign()
+{
+    StartCooperativeCampaignFrom("start0");
+}
+
+void CheckNewCooperativeCampaign()
+{
+    ConfirmNewCooperativeCampaign("Start a new campaign for the whole party? Everything since the last save is lost, "
+                                  "for every player.",
+                                  StartNewCooperativeCampaign);
+}
+
+void StartNewCooperativeMcxCampaign()
+{
+    StartCooperativeCampaignFrom("xstart0");
+}
+
+void CheckNewCooperativeMcxCampaign()
+{
+    ConfirmNewCooperativeCampaign("Start a new MCX campaign for the whole party? Everything since the last save is "
+                                  "lost, for every player.",
+                                  StartNewCooperativeMcxCampaign);
 }
 
 void CheckExit()

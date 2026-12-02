@@ -20,11 +20,13 @@
 #include "main/MCGamePaths.h"
 #include "logistics/MCPreferencesMenu.h"
 #include "main/MCMissionGlobals.h"
+#include "main/MCCoopDiagnostics.h"
 #include "mission/MCDifficultySettings.h"
 #include "mission/MCMission.h"
 #include "mission/MCScenarioReading.h"
 #include "network/MCMultiPlayer.h"
 #include "object/MCBattleMech.h"
+#include "object/MCCommander.h"
 #include "object/MCCollisionSystem.h"
 #include "object/MCContactSystem.h"
 #include "object/MCEffectSystem.h"
@@ -51,6 +53,8 @@
 #include "terrain/MCTacticalMap.h"
 #include "terrain/MCTerrain.h"
 #include "vfx/MCVfxFunctions.h"
+
+#include <cctype>
 
 namespace
 {
@@ -152,6 +156,14 @@ namespace
 auto MCScenario::Load(std::string_view scenarioName, std::string_view terrainName) -> int32_t
 {
     NumCameraDrones = 0;
+    if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+    {
+        // The network session persists across campaign missions; clear the previous mission's mover indices before
+        // the next scenario registers its units. Without this, each campaign mission consumes another slice of the
+        // multiplayer roster and eventually hits the legacy 24-mover limit.
+        MultiPlayer()->ResetScenarioRosters();
+    }
+
     // Port fix: the original freed the connect shapes with free() while the renderer still had them registered.
     const MCConnectShapeScope connectShape;
     _WaypointMarkers = LoadShapeFile("waypoints");
@@ -217,6 +229,76 @@ auto MCScenario::Load(std::string_view scenarioName, std::string_view terrainNam
     LoadObjectives(file);
     LoadGroups(file);
 
+    std::string identityMission(ScenarioScript.empty() ? scenarioName : std::string_view(ScenarioScript));
+    std::ranges::transform(identityMission, identityMission.begin(),
+                           [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    if (identityMission.find("mis0301") != std::string::npos)
+    {
+        for (int32_t authoredPart = 1; authoredPart <= static_cast<int32_t>(NumParts()); ++authoredPart)
+        {
+            const MCPart& part = Parts[static_cast<size_t>(authoredPart)];
+            const auto object = std::dynamic_pointer_cast<MCGameObject>(LockObject(part.Object));
+            if (object == nullptr)
+            {
+                continue;
+            }
+
+            int32_t groupCommander = -1;
+            int32_t groupId = -1;
+            int32_t memberId = -1;
+            const auto mover = std::dynamic_pointer_cast<MCMover>(object);
+            if (mover != nullptr)
+            {
+                for (int32_t commanderId = 0; commanderId < NumCommanders() && groupId < 0; ++commanderId)
+                {
+                    const auto commander = CommanderById(commanderId);
+                    if (commander == nullptr)
+                    {
+                        continue;
+                    }
+                    for (int32_t candidateGroup = 0; candidateGroup < MCCommander::MaxGroups && groupId < 0;
+                         ++candidateGroup)
+                    {
+                        const auto group = commander->GetGroup(candidateGroup);
+                        if (group == nullptr)
+                        {
+                            continue;
+                        }
+                        for (int32_t candidateMember = 0; candidateMember < group->NumMovers(); ++candidateMember)
+                        {
+                            if (group->GetMover(candidateMember) == mover)
+                            {
+                                groupCommander = commanderId;
+                                groupId = candidateGroup;
+                                memberId = candidateMember;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            const int32_t encodedGroupPart = groupCommander >= 0 && groupId >= 0 && memberId >= 0
+                                                 ? MCMover::FirstPartId +
+                                                       ((groupCommander * MCCommander::MaxGroups + groupId) * 12 +
+                                                        memberId)
+                                                 : -1;
+            const std::string profile = part.ProfileName.find(';') == std::string::npos
+                                            ? part.ProfileName
+                                            : std::string("<contains-semicolon>");
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCMP_IDMAP;event=scenario_object;mission={};authored_part={};scenario_part={};"
+                "encoded_group_slot_id={};runtime_part={};object_type={};object_number={};profile={};commander={};"
+                "team_id={};alignment={};group_commander={};group={};member={};network_roster={};active={};"
+                "exists={};runtime_exists={};captureable={};captured={}",
+                identityMission, authoredPart, authoredPart, encodedGroupPart, object->PartId,
+                static_cast<int32_t>(object->ObjectClass), part.ObjNumber, profile, object->GetCommanderId(),
+                part.TeamId, object->GetAlignment(), groupCommander, groupId, memberId,
+                mover != nullptr ? mover->NetRosterIndex : -1, part.Active, part.Exists, object->GetExists(),
+                part.Captureable, object->IsCaptured()));
+        }
+    }
+
     ClanTeam()->BuildRoster(*this);
     InnerSphereTeam()->BuildRoster(*this);
 
@@ -253,7 +335,25 @@ auto MCScenario::Load(std::string_view scenarioName, std::string_view terrainNam
 
     if (MultiPlayer() != nullptr)
     {
-        Eye()->ChangeTarget(LockObject(MultiPlayer()->LocalMovers[0]), true);
+        // The starting camera looks at one of this player's own movers. In campaign co-op the host's local movers also
+        // include scripted rescues (MIS0103's Raven), so prefer the first company mech over the first mover.
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        int32_t startMover = 0;
+        if (multiplayer->CooperativeCampaign)
+        {
+            startMover = MCMultiPlayer::StartCameraMoverIndex(
+                multiplayer->NumLocalMovers,
+                [&](int32_t index)
+                {
+                    const std::shared_ptr<MCMover> mover = multiplayer->LocalMovers[static_cast<size_t>(index)].lock();
+                    const uint32_t part = mover != nullptr ? mover->IdNumber : 0;
+                    return part > 0 && part < Parts.size() &&
+                           MCMultiPlayer::IsCampaignCompanyPart(Parts[part].PlayerPart, Parts[part].Active,
+                                                                Parts[part].Exists);
+                });
+        }
+
+        Eye()->ChangeTarget(LockObject(multiplayer->LocalMovers[static_cast<size_t>(startMover)]), true);
     }
 
     // The 'Mechs start with the damage their loadouts carried over.
@@ -347,6 +447,15 @@ auto MCScenario::LoadGameSystem() -> std::pair<int32_t, float>
     Assert(LoadMultiplayerGameSystem(file) == 0, 0, " could not load Multiplayer System in GameSys ");
     Assert(LoadMechGameSystem(file) == 0, 0, " could not load Mech System in GameSys ");
     MechSalvageChance = DifficultySettings.Salvage(MechSalvageChance, GameDifficulty);
+
+    if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        multiplayer != nullptr && multiplayer->CooperativeCampaign)
+    {
+        // Diagnostic: this machine's difficulty (0 easy, 1 regular, 2 hard) and whether it scales combat with it (the
+        // host does, a guest does not; see DifficultyScalesCombat).
+        LogCooperativeCampaignDiagnostic(std::format("MCMP: difficulty={} scalesCombat={} role={}", GameDifficulty,
+                                                     DifficultyScalesCombat(), multiplayer->IsHost ? "host" : "guest"));
+    }
     Assert(LoadGroundVehicleGameSystem(file) == 0, 0, " could not load Ground Vehicle System in GameSys ");
     Assert(LoadElementalGameSystem(file) == 0, 0, " could not load Elemental System in GameSys ");
 
@@ -444,6 +553,24 @@ auto MCScenario::LoadForces(MCFitIniFile& file) -> void
         }
 
         forces.PlayerCommander = CommanderById(MultiPlayer()->CheckInId);
+
+        // Authored scripts call strikes as commanders 3-5 in campaign co-op. Single-player gives the scripted Clan
+        // commander 999 of each type; without them a scripted CallStrike finds no charge and is silently dropped. An
+        // authored [Commander:n] block still replaces these counts when the groups are loaded.
+        if (MultiPlayer()->CooperativeCampaign)
+        {
+            for (int32_t commanderId = MCMultiPlayer::FirstScriptedCommanderId; commanderId < MCForces::MaxCommanders;
+                 commanderId++)
+            {
+                if (const std::shared_ptr<MCCommander> commander = CommanderById(commanderId); commander != nullptr)
+                {
+                    commander->SetNumSmallStrikes(MCMultiPlayer::ScriptedCommanderSupportCharges);
+                    commander->SetNumLargeStrikes(MCMultiPlayer::ScriptedCommanderSupportCharges);
+                    commander->SetNumSensorStrikes(MCMultiPlayer::ScriptedCommanderSupportCharges);
+                    commander->SetNumCameraDrones(MCMultiPlayer::ScriptedCommanderSupportCharges);
+                }
+            }
+        }
     }
 
     UpdateDisplay(false, true, 30, true, 13);
@@ -1163,13 +1290,8 @@ auto MCScenario::CreatePartObject(int32_t partNumber) -> void
 
     if (MultiPlayer() != nullptr)
     {
-        MultiPlayer()->AddToMoverRoster(std::static_pointer_cast<MCMover>(object));
-        MultiPlayer()->AddToPlayerMoverRoster(part.CommanderId, std::static_pointer_cast<MCMover>(object));
-
-        if (part.CommanderId == MultiPlayer()->CheckInId)
-        {
-            MultiPlayer()->AddToLocalMovers(std::static_pointer_cast<MCMover>(object));
-        }
+        // Port (co-op): a mover only; a train car is a part and no mover (see AddPartObjectToRosters).
+        MultiPlayer()->AddPartObjectToRosters(object, part.PlayerPart, part.CommanderId);
     }
 
     if (part.Exists == 0)

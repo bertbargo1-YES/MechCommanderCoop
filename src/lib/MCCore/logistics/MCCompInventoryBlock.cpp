@@ -12,7 +12,9 @@
 #include "logistics/MCRepairScreen.h"
 #include "logistics/MCTicker.h"
 #include "logistics/MCUnitLimits.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCLogistics.h"
+#include "network/MCMultiPlayerMessages.h"
 #include "main/MCGameStrings.h"
 #include "object/MCMasterComponent.h"
 #include "vfx/MCVfxFunctions.h"
@@ -35,6 +37,11 @@ namespace
     /// <returns>True when mounted; false after showing the "too heavy" message.</returns>
     bool MountComponent(MCLogInventoryItem& item, MCLogMech& mech)
     {
+        if (!GlobalLog()->CanEditCooperativeUnit(mech))
+        {
+            return false;
+        }
+
         if (mech.Deployed != 0)
         {
             mech.RepairBlock->UndeployMech();
@@ -71,6 +78,11 @@ namespace
         mech.RepairBlock->SetInventory(std::nullopt);
         mech.CalcBR();
         GlobalLog()->RepairScreen->SelectMech(mech.SharedAs<MCLogMech>());
+
+        // Mounting changes both the mech's fit and the shared component stockpile. Dragging an item off a mech already
+        // sends its profile; without this the other clients keep the mech as it was, so a refit that removes and then
+        // equips parts left it looking empty everywhere but on the machine that did it.
+        GlobalLog()->SyncCooperativeUnitProfile(mech);
         return true;
     }
 }
@@ -223,12 +235,47 @@ auto MCCompInventoryBlock::OfferSale() -> void
 
 auto MCCompInventoryBlock::OnSellConfirmed(int32_t result, int32_t quantity) const -> void
 {
-    if (result == 0)
+    // In a co-op campaign only the host sells; a guest's sale is a cancel.
+    if (result == 0 || !GlobalLog()->CanSellCooperatively())
     {
         return;
     }
 
     std::shared_ptr<MCLogInventoryItem> sold = Item();
+
+    if (sold == nullptr)
+    {
+        return;
+    }
+
+    // Port fix (co-op): the box opened with the count of that moment; a guest's refit may have taken some since (see
+    // MCSaleQuantityInStock). Never more than is left, and nothing when none is.
+    const int32_t chosen = quantity;
+    quantity = MCSaleQuantityInStock(chosen, sold->Count);
+
+    if (quantity != chosen)
+    {
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCLogistics: component sale cut at OK: the stock changed while the box was open masterId={} chosen={} "
+            "inStock={} sold={}",
+            sold->MasterID, chosen, sold->Count, quantity));
+
+        if (GlobalLog()->Ticker != nullptr)
+        {
+            GlobalLog()->Ticker->SetString(quantity > 0
+                                               ? std::format("Only {} left in stock: {} sold.", quantity, quantity)
+                                               : std::string("None of that part is left in stock. Nothing was sold."));
+        }
+    }
+
+    if (quantity <= 0)
+    {
+        MCPurchaseScreen::CreateCompInvBlock();
+        GlobalLog()->PurchaseScreen->SetUpCompInv(false, true);
+        return;
+    }
+
+    const uint8_t soldMasterID = sold->MasterID;
     sold->Count -= quantity;
 
     if (sold->Count == 0)
@@ -242,6 +289,8 @@ auto MCCompInventoryBlock::OnSellConfirmed(int32_t result, int32_t quantity) con
     }
 
     ResourcePoints -= GlobalLog()->PurchaseDialog->UnitCost * quantity;
+    GlobalLog()->BroadcastCampaignSale(MCCampaignPurchaseKind::Component, 0, soldMasterID,
+                                       static_cast<uint16_t>(quantity), {});
 }
 
 auto MCCompInventoryBlock::HandleEvent(MCGuiEvent& event) -> void
@@ -290,8 +339,9 @@ auto MCCompInventoryBlock::HandleEvent(MCGuiEvent& event) -> void
     {
         case 1:
         {
-            // Left button down: drag one copy (off the row on the repair screen).
-            if (CantMount || CompDrag.Carrying)
+            // Left button down: drag one copy (off the row on the repair screen). A row with no copies left (a co-op
+            // stock change can leave one on screen) has nothing to drag; taking one would count the stock below zero.
+            if (CantMount || CompDrag.Carrying || item->Count <= 0)
             {
                 break;
             }
@@ -321,8 +371,8 @@ auto MCCompInventoryBlock::HandleEvent(MCGuiEvent& event) -> void
 
         case 3:
         {
-            // Right button down: pick one copy up.
-            if (CantMount || CompDrag.Dragging)
+            // Right button down: pick one copy up (not from a row with none left, as above).
+            if (CantMount || CompDrag.Dragging || item->Count <= 0)
             {
                 break;
             }

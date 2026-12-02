@@ -3,16 +3,21 @@
 #include "lib/MCFile.h"
 #include "lib/MCFitIniFile.h"
 #include "lib/MCPacketFile.h"
+#include "linkup/MCFidpPlayer.h"
 #include "logistics/MCPurMechList.h"
 #include "logistics/MCPurPilotList.h"
 #include "logistics/MCPurVehicleList.h"
 #include "logistics/MCUnitLimits.h"
 #include "main/MCGamePaths.h"
 #include "main/MCLogistics.h"
+#include "main/MCCoopDiagnostics.h"
 #include "mission/MCMission.h"
 #include "mission/MCScenario.h"
+#include "network/MCMultiPlayer.h"
 #include "object/MCBattleMech.h"
 #include "object/MCForces.h"
+#include "object/MCGroundVehicle.h"
+#include "object/MCGroundVehicleGameSystem.h"
 #include "object/MCMasterComponent.h"
 #include "object/MCMechWarrior.h"
 #include "object/MCObjectSystem.h"
@@ -269,6 +274,12 @@ namespace
         }
 
         file.WriteBlock("Header");
+        // The co-op shop's limited stock (Gold and MCX alike) remembers the mission it was counted for.
+        if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+        {
+            file.WriteIdLong("CoopVehicleStockMission", logistics.CurrentMission);
+            file.WriteIdLong("CoopVehicleStockVersion", 3);
+        }
         file.WriteIdLong("NumGifts", 0);
         file.WriteIdLong("NumMechs", logistics.PurMechList->GetMechCount());
         file.WriteIdLong("NumVehicles", logistics.PurVehicleList->GetVehicleCount());
@@ -409,9 +420,14 @@ namespace
     /// Whether a mission unit goes back to logistics: a player mech still under player control, not one that
     /// only joins on a win (NotMineYet) unless the mission was won.
     /// </summary>
-    bool ReturnsFromMission(MCObjectClass objectClass, int32_t alignment, int32_t netPlayerId, int notMineYet)
+    bool ReturnsFromMission(MCObjectClass objectClass, int32_t alignment, int32_t netPlayerId, int32_t commanderId,
+                            int notMineYet, bool cooperativeCampaign)
     {
-        return objectClass == MCObjectClass::BattleMech && alignment == HomeTeam()->Alignment && netPlayerId != -1 &&
+        // A co-op campaign's players are commanders 0-2; an allied AI unit (commander 5) shares their team but is the
+        // mission's, so it must not be saved into the company.
+        const bool ownedByPlayer =
+            cooperativeCampaign ? MCMultiPlayer::IsCampaignPlayerCommander(commanderId) : netPlayerId != -1;
+        return objectClass == MCObjectClass::BattleMech && alignment == HomeTeam()->Alignment && ownedByPlayer &&
                (notMineYet == 0 || ScenarioResult > 3);
     }
 
@@ -467,6 +483,14 @@ namespace MCMissionLogisticsBridge
     {
         const std::string fitName = TempFit(fileName);
         MCFitIniFile file;
+        const bool cooperativeCampaign = MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign;
+        if (cooperativeCampaign)
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCMissionBridge: results fit writer begin scenario={} warriors={} alliedObjects={}", fileName,
+                Scenario() != nullptr ? Scenario()->NumWarriors() : 0,
+                InnerSphereMechList() != nullptr ? InnerSphereMechList()->Size() : 0));
+        }
 
         if (const int32_t result = file.Create(fitName); result != 0)
         {
@@ -482,11 +506,27 @@ namespace MCMissionLogisticsBridge
 
         // The surviving pilots of the player's mechs.
         file.WriteBlock("Warriors");
-        auto warriorReturns = [](MCMechWarrior& warrior)
+        auto warriorReturns = [cooperativeCampaign](MCMechWarrior& warrior)
         {
             const auto vehicle = std::static_pointer_cast<MCMover>(LockObject(warrior.Vehicle));
+
+            if (vehicle == nullptr)
+            {
+                return false;
+            }
+
+            // The campaign pilot of a company vehicle returns whether the vehicle did or not (its experience and its
+            // fate go back to the roster); built-in crews of exempt, scripted and enemy vehicles never do.
+            if (cooperativeCampaign && vehicle->ObjectClass == MCObjectClass::GroundVehicle)
+            {
+                const auto& groundVehicle = static_cast<const MCGroundVehicle&>(*vehicle);
+                return groundVehicle.HasCampaignPilot && !groundVehicle.NotMineYet &&
+                       warrior.Alignment == HomeTeam()->Alignment && vehicle->GetCommanderId() >= 0 &&
+                       (warrior.NotMineYet == 0 || ScenarioResult > 3);
+            }
+
             return ReturnsFromMission(vehicle->ObjectClass, warrior.Alignment, vehicle->NetPlayerId,
-                                      warrior.NotMineYet);
+                                      vehicle->GetCommanderId(), warrior.NotMineYet, cooperativeCampaign);
         };
 
         const auto scenarioWarriors = static_cast<int32_t>(Scenario()->NumWarriors());
@@ -494,7 +534,8 @@ namespace MCMissionLogisticsBridge
 
         for (uint32_t i = 1; static_cast<int32_t>(i) <= scenarioWarriors; i++)
         {
-            if (warriorReturns(*ScenarioWarrior(i)))
+            const std::shared_ptr<MCMechWarrior> warrior = ScenarioWarrior(i);
+            if (warrior != nullptr && warriorReturns(*warrior))
             {
                 ++numWarriors;
             }
@@ -507,7 +548,7 @@ namespace MCMissionLogisticsBridge
         {
             const std::shared_ptr<MCMechWarrior> warrior = ScenarioWarrior(i);
 
-            if (!warriorReturns(*warrior))
+            if (warrior == nullptr || !warriorReturns(*warrior))
             {
                 continue;
             }
@@ -524,11 +565,16 @@ namespace MCMissionLogisticsBridge
 
         // The player's mechs, then the salvaged ones.
         file.WriteBlock("Mechs");
-        auto mechReturns = [](const std::shared_ptr<MCBaseObject>& object)
+        auto mechReturns = [cooperativeCampaign](const std::shared_ptr<MCBaseObject>& object)
         {
+            if (object == nullptr || object->ObjectClass != MCObjectClass::BattleMech)
+            {
+                return false;
+            }
+
             auto& mech = static_cast<MCBattleMech&>(*object);
-            return object->ObjectClass == MCObjectClass::BattleMech &&
-                   ReturnsFromMission(object->ObjectClass, mech.GetAlignment(), mech.NetPlayerId, mech.NotMineYet);
+            return ReturnsFromMission(object->ObjectClass, mech.GetAlignment(), mech.NetPlayerId,
+                                      mech.GetCommanderId(), mech.NotMineYet, cooperativeCampaign);
         };
 
         auto salvagedMech = [](const std::shared_ptr<MCGameObject>& salvage)
@@ -582,6 +628,48 @@ namespace MCMissionLogisticsBridge
         }
 
         file.WriteIdULong("NumVehicles", 0);
+
+        // The company vehicles that survived (a co-op campaign): their company id and the condition they come home
+        // in. A deployed company vehicle missing here was destroyed and is lost; its pilot returns above.
+        auto vehicleReturns = [cooperativeCampaign](const std::shared_ptr<MCBaseObject>& object)
+        {
+            if (!cooperativeCampaign || object == nullptr || object->ObjectClass != MCObjectClass::GroundVehicle)
+            {
+                return false;
+            }
+
+            auto& vehicle = static_cast<MCGroundVehicle&>(*object);
+            return !vehicle.NotMineYet && vehicle.CompanyUnitId != 0 && vehicle.GetAlignment() == HomeTeam()->Alignment &&
+                   vehicle.GetCommanderId() >= 0 && vehicle.IsDestroyed() == 0;
+        };
+        file.WriteBlock("VehicleResults");
+        file.WriteIdULong("NumVehicleResults",
+                          static_cast<uint32_t>(std::ranges::count_if(*InnerSphereMechList(), vehicleReturns)));
+        uint32_t vehicleResult = 0;
+
+        for (std::shared_ptr<MCBaseObject> object : *InnerSphereMechList())
+        {
+            if (!vehicleReturns(object))
+            {
+                continue;
+            }
+
+            auto& vehicle = static_cast<MCGroundVehicle&>(*object);
+            file.WriteBlock(std::format("VehicleResult{}", vehicleResult++));
+            file.WriteIdULong("CoopMechID", vehicle.CompanyUnitId);
+            file.WriteIdULong("TradedToHost",
+                              MultiPlayer() != nullptr && MultiPlayer()->CampaignTradedParts.contains(vehicle.PartId)
+                                  ? 1u
+                                  : 0u);
+
+            for (int32_t location = 0; location < NumGroundVehicleLocations; ++location)
+            {
+                const auto points = [](float value)
+                { return static_cast<uint8_t>(std::clamp(static_cast<int32_t>(value + 0.5f), 0, 255)); };
+                file.WriteIdUChar(std::format("Structure{}", location), points(vehicle.BodyAt(location).CurInternalStructure));
+                file.WriteIdUChar(std::format("Armor{}", location), points(vehicle.Armor[location].CurArmor));
+            }
+        }
 
         // The components salvaged on the map.
         WriteComponents(file,
@@ -637,6 +725,13 @@ namespace MCMissionLogisticsBridge
             DeleteFile(TempFit(std::format("warr{:04}", i)));
         }
 
+        if (cooperativeCampaign)
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCMissionBridge: results fit writer complete scenario={} warriors={} mechs={} profiles={}",
+                fileName, numWarriors, numMechs, numProfiles));
+        }
+
         return 0;
     }
 
@@ -661,6 +756,48 @@ namespace MCMissionLogisticsBridge
         file.WriteIdLong("Pilot", mech.PilotId == -1 ? -8 : mech.PilotId);
         file.WriteIdBoolean("Assigned", !notAssigned);
         file.WriteIdBoolean("NotMineYet", mech.NotMineYet);
+        // The mission-results fit is applied back to the shared campaign company. Preserve the current
+        // campaign owner for returning mechs by resolving their scenario commander to the matching team
+        // slot. Newly salvaged mechs enter the reserve under host control.
+        if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+        {
+            // The local player is already gone when the host dropped the session and the mission is ending for that
+            // reason (run L: a guest dereferenced it here); the mech then goes to the host's slot.
+            const std::shared_ptr<MCFidpPlayer> localPlayer =
+                MultiPlayer()->SessionManager != nullptr ? MultiPlayer()->SessionManager->MyPlayer() : nullptr;
+            const std::vector<uint32_t> teammates =
+                localPlayer != nullptr ? MultiPlayer()->Match.TeamPlayerIds(true, localPlayer->Id)
+                                       : std::vector<uint32_t>{};
+            const auto host = std::ranges::find(teammates, MultiPlayer()->HostID);
+            const uint32_t hostSlot = host != teammates.end() ? static_cast<uint32_t>(host - teammates.begin()) : 0;
+            uint32_t ownerSlot = hostSlot;
+            uint32_t ownerId = MultiPlayer()->HostID;
+
+            // A mech whose command was handed to another player during the mission goes to the host, to be given out
+            // again in the briefing.
+            const bool traded = MultiPlayer()->CampaignTradedParts.contains(mech.PartId);
+
+            if (!notAssigned && !traded && MultiPlayer()->SessionManager != nullptr)
+            {
+                const std::shared_ptr<MCFidpPlayer> commander =
+                    MultiPlayer()->SessionManager->GetPlayerNumber(mech.GetCommanderId());
+                if (commander != nullptr)
+                {
+                    ownerId = commander->Id;
+                    const auto owner = std::ranges::find(teammates, commander->Id);
+                    if (owner != teammates.end())
+                    {
+                        ownerSlot = static_cast<uint32_t>(owner - teammates.begin());
+                    }
+                }
+            }
+
+            file.WriteIdULong("CoopOwnerSlot", ownerSlot);
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCMissionBridge: persisted result mech owner scenarioPart={} commander={} ownerId={} ownerSlot={} salvaged={} "
+                "traded={}",
+                mech.PartId, mech.GetCommanderId(), ownerId, ownerSlot, notAssigned, traded));
+        }
         file.WriteIdLong("DescIndex", mech.DescIndex);
         file.WriteIdLong("NameIndex", mech.NameIndex);
         file.WriteIdLong("NameVariant", mech.NameVariant);
@@ -962,6 +1099,25 @@ namespace MCMissionLogisticsBridge
         file.WriteIdLong("NameVariant", mech.NameVariant);
         file.WriteIdBoolean("Assigned", mech.Assigned);
         file.WriteIdBoolean("NotMineYet", mech.NotMineYet);
+        if (mech.CooperativeMechID != 0)
+        {
+            file.WriteIdULong("CoopMechID", mech.CooperativeMechID);
+        }
+        if (mech.CooperativeOwnerSlot != 0xffffffffU ||
+            (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign))
+        {
+            if (mech.CooperativeOwnerSlot == 0xffffffffU)
+            {
+                const std::vector<uint32_t> teammates = MultiPlayer()->Match.TeamPlayerIds(
+                    true, MultiPlayer()->SessionManager->MyPlayer()->Id);
+                const auto owner = std::ranges::find(teammates, mech.CooperativeOwnerID);
+                const auto host = std::ranges::find(teammates, MultiPlayer()->HostID);
+                mech.CooperativeOwnerSlot =
+                    owner != teammates.end() ? static_cast<uint32_t>(owner - teammates.begin())
+                                             : (host != teammates.end() ? static_cast<uint32_t>(host - teammates.begin()) : 0);
+            }
+            file.WriteIdULong("CoopOwnerSlot", mech.CooperativeOwnerSlot);
+        }
         int32_t pilot = mech.PilotIndex;
 
         if (pilot == -8 && mech.NotMineYet == 0)
@@ -1090,6 +1246,32 @@ namespace MCMissionLogisticsBridge
         file.WriteIdBoolean("Assigned", vehicle.Assigned);
         file.WriteIdBoolean("NotMineYet", vehicle.NotMineYet);
         file.WriteIdBoolean("Deployed", vehicle.Deployed);
+        if (vehicle.PilotIndex >= 0)
+        {
+            file.WriteIdLong("Pilot", vehicle.PilotIndex);
+            // The mission reads this to treat the pilot as a campaign pilot (casualty rule, results).
+            file.WriteIdBoolean("CampaignPilot", true);
+        }
+        if (vehicle.CooperativeMechID != 0)
+        {
+            file.WriteIdULong("CoopMechID", vehicle.CooperativeMechID);
+        }
+        if (vehicle.CooperativeOwnerSlot != 0xffffffffU ||
+            (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign))
+        {
+            if (vehicle.CooperativeOwnerSlot == 0xffffffffU)
+            {
+                const std::vector<uint32_t> teammates = MultiPlayer()->Match.TeamPlayerIds(
+                    true, MultiPlayer()->SessionManager->MyPlayer()->Id);
+                const auto owner = std::ranges::find(teammates, vehicle.CooperativeOwnerID);
+                const auto host = std::ranges::find(teammates, MultiPlayer()->HostID);
+                vehicle.CooperativeOwnerSlot =
+                    owner != teammates.end() ? static_cast<uint32_t>(owner - teammates.begin())
+                                             : (host != teammates.end() ? static_cast<uint32_t>(host - teammates.begin())
+                                                                        : 0);
+            }
+            file.WriteIdULong("CoopOwnerSlot", vehicle.CooperativeOwnerSlot);
+        }
 
         if (writeRequired)
         {
@@ -1109,6 +1291,7 @@ namespace MCMissionLogisticsBridge
         {
             file.WriteBlock(VehicleLocationNames[location]);
             file.WriteIdUChar("CurInternalStructure", vehicle.CurInternalStructure[location]);
+            file.WriteIdUChar("MaxInternalStructure", vehicle.MaxInternalStructure[location]);
             file.WriteIdUChar("MaxArmorPoints", vehicle.MaxArmorPoints[location]);
             file.WriteIdUChar("CurArmorPoints", vehicle.CurArmorPoints[location]);
         }
@@ -1192,6 +1375,10 @@ namespace MCMissionLogisticsBridge
     int32_t LogisticsSaveGame(std::string_view fileName)
     {
         MCLogistics& logistics = *Mission()->Logistics;
+        if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+        {
+            logistics.EnsureCooperativeMechIds();
+        }
         const std::string fitName = TempFit(fileName);
         MCFitIniFile file;
 
@@ -1209,6 +1396,11 @@ namespace MCMissionLogisticsBridge
         file.WriteIdFloat("LastLogisticsTime", TotalLogisticsTime);
         file.WriteBlock("ResourcePoints");
         file.WriteIdULong("numPoints", static_cast<uint32_t>(ResourcePoints));
+        if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+        {
+            file.WriteBlock("CoopUnitIds");
+            file.WriteIdULong("NextMechID", logistics.NextCooperativeMechID);
+        }
 
         uint32_t numWarriors = 0;
         uint32_t numAssWarriors = 0;
@@ -1287,6 +1479,39 @@ namespace MCMissionLogisticsBridge
             result != 0)
         {
             return result;
+        }
+
+        if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+        {
+            const std::vector<uint32_t> teammates = MultiPlayer()->Match.TeamPlayerIds(
+                true, MultiPlayer()->SessionManager->MyPlayer()->Id);
+            const auto host = std::ranges::find(teammates, MultiPlayer()->HostID);
+            const uint32_t hostSlot = host != teammates.end() ? static_cast<uint32_t>(host - teammates.begin()) : 0;
+            const auto ownerSlot = [&](uint32_t ownerId)
+            {
+                const auto owner = std::ranges::find(teammates, ownerId);
+                return owner != teammates.end() ? static_cast<uint32_t>(owner - teammates.begin()) : hostSlot;
+            };
+
+            file.WriteBlock("CoopUnitOwners");
+            file.WriteIdULong("NumReserveMechs", static_cast<uint32_t>(logistics.MechList->Mechs.size()));
+            file.WriteIdULong("NumForceMechs", static_cast<uint32_t>(logistics.ForceMechList->Mechs.size()));
+            file.WriteIdULong("NumReserveVehicles", static_cast<uint32_t>(logistics.VehicleList->Vehicles.size()));
+            file.WriteIdULong("NumForceVehicles", static_cast<uint32_t>(logistics.ForceVehicleList->Vehicles.size()));
+
+            const auto writeOwners = [&](std::string_view blockPrefix, const auto& parts)
+            {
+                for (size_t index = 0; index < parts.size(); index++)
+                {
+                    file.WriteBlock(std::format("{}{}", blockPrefix, index));
+                    file.WriteIdULong("PlayerSlot", ownerSlot(parts[index]->CooperativeOwnerID));
+                }
+            };
+
+            writeOwners("ReserveMechOwner", logistics.MechList->Mechs);
+            writeOwners("ForceMechOwner", logistics.ForceMechList->Mechs);
+            writeOwners("ReserveVehicleOwner", logistics.VehicleList->Vehicles);
+            writeOwners("ForceVehicleOwner", logistics.ForceVehicleList->Vehicles);
         }
 
         WriteInventoryComponents(file, logistics);

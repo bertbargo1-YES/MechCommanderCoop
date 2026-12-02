@@ -1,11 +1,15 @@
 #include "stdafx.h"
 #include "MCTest.h"
 #include "fixtures/MCTinyMap.h"
+#include "ai/MCMoveChunk.h"
 #include "ai/MCMoveGeometry.h"
+#include "ai/MCMovePath.h"
 #include "ai/MCMoveSystem.h"
+#include "ai/MCObjectMap.h"
 #include "ai/MCTacticalOrder.h"
 #include "main/MCGameContext.h"
 #include "main/MCMissionGlobals.h"
+#include "network/MCMultiPlayer.h"
 #include "object/MCBigGameObject.h"
 #include "object/MCObjectSystem.h"
 #include "object/MCObjectQueue.h"
@@ -275,6 +279,70 @@ TEST_CASE("move map: a path goes around a wall, never cutting a blocked corner")
     CHECK(StepCell(path.StepList[0]) != std::pair(21, 10));
 }
 
+TEST_CASE("move map: in a co-op campaign the enemy knows only the mines its own lance has found")
+{
+    // The original's rule everywhere else: a side shares the mines any of its movers has found.
+    CHECK(MCMineKnowledgeFor(false, true) == MCMineKnowledge::Side);
+    CHECK(MCMineKnowledgeFor(false, false) == MCMineKnowledge::Side);
+    // Co-op: the players' side still does; an enemy lance knows only what it has hit itself.
+    CHECK(MCMineKnowledgeFor(true, true) == MCMineKnowledge::Side);
+    CHECK(MCMineKnowledgeFor(true, false) == MCMineKnowledge::Lance);
+}
+
+TEST_CASE("move map: a mover's lance is its part id's commander and group")
+{
+    // Part ids run from 0x200 in lances of twelve (commander x 32 + group).
+    CHECK_EQ(MCMineLanceOfPart(0x200), 0);
+    CHECK_EQ(MCMineLanceOfPart(0x200 + 11), 0);
+    CHECK_EQ(MCMineLanceOfPart(0x200 + 12), 1);
+    // The authored Clan commander of a co-op mission is 4: its groups 0 and 1.
+    CHECK_EQ(MCMineLanceOfPart(0x200 + (4 * 32 + 0) * 12 + 3), 128);
+    CHECK_EQ(MCMineLanceOfPart(0x200 + (4 * 32 + 1) * 12), 129);
+    // Anything that isn't a mover's part id is a lance of its own, apart from every real one.
+    CHECK(MCMineLanceOfPart(-1) < 0);
+    CHECK(MCMineLanceOfPart(5) != MCMineLanceOfPart(6));
+    CHECK(MCMineLanceOfPart(0x1000) > MCMineLanceOfPart(0xfff));
+}
+
+TEST_CASE("move map: a mine one lance sets off teaches that lance only, and only around the blast")
+{
+    MCLanceMineKnowledge mines;
+    CHECK(mines.Of(128) == nullptr);
+    CHECK_EQ(mines.Known(128, 10, 10), 0u);
+
+    mines.NoteHit(128, 10, 10, 100, 100);
+
+    // The tile and the eight around it, no further.
+    CHECK_EQ(mines.Known(128, 10, 10), 1u);
+    CHECK_EQ(mines.Known(128, 9, 9), 1u);
+    CHECK_EQ(mines.Known(128, 11, 11), 1u);
+    CHECK_EQ(mines.Known(128, 12, 10), 0u);
+    CHECK_EQ(mines.Known(128, 10, 8), 0u);
+    // Another lance (one that arrives later from elsewhere) knows nothing of it.
+    CHECK(mines.Of(129) == nullptr);
+    CHECK_EQ(mines.Known(129, 10, 10), 0u);
+
+    // Each further hit counts one more, up to 3; tiles two blasts share add up.
+    mines.NoteHit(128, 10, 11, 100, 100);
+    CHECK_EQ(mines.Known(128, 10, 10), 2u);
+    CHECK_EQ(mines.Known(128, 10, 12), 1u);
+    mines.NoteHit(128, 10, 10, 100, 100);
+    mines.NoteHit(128, 10, 10, 100, 100);
+    CHECK_EQ(mines.Known(128, 10, 10), 3u);
+
+    // The other lance's own hit is its own.
+    mines.NoteHit(129, 50, 50, 100, 100);
+    CHECK_EQ(mines.Known(129, 50, 50), 1u);
+    CHECK_EQ(mines.Known(128, 50, 50), 0u);
+
+    // At the map's edge the tiles off the map are left out.
+    mines.NoteHit(130, 0, 99, 100, 100);
+    CHECK_EQ(mines.Known(130, 0, 99), 1u);
+    CHECK_EQ(mines.Known(130, 1, 98), 1u);
+    CHECK_EQ(mines.Known(130, -1, 99), 0u);
+    CHECK_EQ(mines.Known(130, 0, 100), 0u);
+}
+
 TEST_CASE("move map: an enclosed goal has no path")
 {
     PathWorld world(24);
@@ -536,6 +604,135 @@ TEST_CASE("move chunk: steps pack into one word and unpack to the same cells")
     CHECK(received.StepPos[1] == (std::array<int32_t, 4>{10, 21, 1, 0}));
     CHECK(received.StepPos[2] == (std::array<int32_t, 4>{10, 21, 2, 1}));
     CHECK(received.StepPos[3] == (std::array<int32_t, 4>{11, 21, 0, 1}));
+}
+
+TEST_CASE("move chunk: the empty word 0 is not a real chunk, though it unpacks to the corner cell")
+{
+    // The host sends 0 for a mover that is in the roster but not on the map yet. Taken as a chunk it is one step at
+    // tile (0,0) cell (0,0), the world's corner; a guest warped a freshly created Thor 12,000 units to it (MIS0404).
+    const auto mover = std::make_shared<MCMover>();
+    MCMoveChunk empty;
+    empty.Reset();
+    CHECK_EQ(empty.Data, 0u);
+    CHECK(IsEmptyMoveChunkWord(empty.Data));
+
+    MCMoveChunk received;
+    received.Reset();
+    received.Data = 0;
+    REQUIRE(received.Unpack(*mover));
+    CHECK_EQ(received.NumSteps, 1);
+    CHECK(received.StepPos[0] == (std::array<int32_t, 4>{0, 0, 0, 0}));
+
+    // A real chunk is not 0: only a one-step chunk on the corner cell packs to 0, and a mover is never on it (the
+    // corners are off the map's diamond).
+    MCMoveChunk real;
+    real.Reset();
+    real.StepPos[0] = {10, 20, 1, 2};
+    real.NumSteps = 1;
+    real.Pack(*mover);
+    CHECK(!IsEmptyMoveChunkWord(real.Data));
+}
+
+namespace
+{
+    /// <summary>A mover the object map can place (a plain MCMover keeps no map position).</summary>
+    class PlacedMover final : public MCMover
+    {
+    public:
+        void SetObjPosition(std::shared_ptr<MCObjectPosition> position) override { _Position = position; }
+        std::shared_ptr<MCObjectPosition> GetObjPosition() override { return _Position.lock(); }
+
+    private:
+        std::weak_ptr<MCObjectPosition> _Position;
+    };
+
+    /// <summary>
+    /// Makes step <paramref name="index"/> of the path map cell (row, col), entered going <paramref name="direction"/>.
+    /// </summary>
+    void SetPathCell(MCMovePath& path, const MCTinyMap& map, int32_t index, int32_t row, int32_t col, uint8_t direction)
+    {
+        MCPathStep& step = path.StepList[static_cast<size_t>(index)];
+        step.TileR = static_cast<int16_t>(row / MapCellDim);
+        step.TileC = static_cast<int16_t>(col / MapCellDim);
+        step.CellR = static_cast<int16_t>(row % MapCellDim);
+        step.CellC = static_cast<int16_t>(col % MapCellDim);
+        step.Direction = direction;
+        step.Destination = map.CellCentre(row, col);
+    }
+}
+
+TEST_CASE("move chunk: a co-op host keeps the chunk at a mover whose path step is more than a tile away")
+{
+    // The rule: rows or columns more than one tile (three cells) apart, and only in a co-op campaign.
+    CHECK(!MCChunkStaysAtMover(true, 10, 10, 10, 11));
+    CHECK(!MCChunkStaysAtMover(true, 10, 10, 13, 7));
+    CHECK(MCChunkStaysAtMover(true, 10, 10, 14, 10));
+    CHECK(MCChunkStaysAtMover(true, 10, 10, 10, 6));
+    CHECK(!MCChunkStaysAtMover(false, 10, 10, 10, 30));
+
+    MCTestContextScope context;
+    context.Context().SetMultiPlayer(nullptr);
+    MCTinyMap tiny(8);
+    tiny.System().ObjectMap = std::make_unique<MCObjectMap>(GameMap());
+    const auto vehicle = std::make_shared<PlacedMover>();
+    vehicle->ObjectClass = MCObjectClass::GroundVehicle;
+    vehicle->Position = tiny.CellCentre(4, 4);
+    tiny.System().ObjectMap->AddObject(*vehicle);
+    REQUIRE(vehicle->GetObjPosition() != nullptr);
+    // The mover holds its pilot weakly: the test keeps it.
+    const auto pilot = std::make_shared<MCMechWarrior>();
+    vehicle->SetPilot(pilot);
+    const MCMovePath noNextLeg;
+
+    // The VonLuckners of 2026-11-24 (MIS0504): the step being driven at lies 16 cells east of the vehicle.
+    MCMovePath farPath;
+    farPath.SetNumSteps(1);
+    SetPathCell(farPath, tiny, 0, 4, 20, 2);
+
+    // Outside a co-op campaign the original starts the chunk at that step (a guest then puts its copy there).
+    MCMoveChunk original;
+    original.Reset();
+    original.Build(*vehicle, farPath, noNextLeg);
+    CHECK_EQ(original.NumSteps, 1);
+    CHECK(original.StepPos[0] == (std::array<int32_t, 4>{1, 6, 1, 2}));
+
+    // A co-op host keeps the chunk at the vehicle's own cell, so a guest's copy follows where the vehicle is.
+    const auto multiplayer = std::make_shared<MCMultiPlayer>();
+    multiplayer->CooperativeCampaign = true;
+    multiplayer->IsServer = true;
+    multiplayer->IsHost = true;
+    context.Context().SetMultiPlayer(multiplayer);
+    MCMoveChunk kept;
+    kept.Reset();
+    kept.Build(*vehicle, farPath, noNextLeg);
+    CHECK_EQ(kept.NumSteps, 1);
+    CHECK(kept.StepPos[0] == (std::array<int32_t, 4>{1, 1, 1, 1}));
+
+    // A step two cells off (no neighbour, but within a tile) starts the chunk as before.
+    MCMovePath nearPath;
+    nearPath.SetNumSteps(1);
+    SetPathCell(nearPath, tiny, 0, 4, 6, 2);
+    MCMoveChunk fromStep;
+    fromStep.Reset();
+    fromStep.Build(*vehicle, nearPath, noNextLeg);
+    CHECK_EQ(fromStep.NumSteps, 1);
+    CHECK(fromStep.StepPos[0] == (std::array<int32_t, 4>{1, 2, 1, 0}));
+
+    // Ordinary driving, next to the step: the chunk starts at the vehicle and carries the steps, as before.
+    MCMovePath drive;
+    drive.SetNumSteps(3);
+    SetPathCell(drive, tiny, 0, 4, 5, 2);
+    SetPathCell(drive, tiny, 1, 4, 6, 2);
+    SetPathCell(drive, tiny, 2, 4, 7, 2);
+    MCMoveChunk ordinary;
+    ordinary.Reset();
+    ordinary.Build(*vehicle, drive, noNextLeg);
+    CHECK_EQ(ordinary.NumSteps, 4);
+    CHECK(ordinary.StepPos[0] == (std::array<int32_t, 4>{1, 1, 1, 1}));
+    CHECK(ordinary.StepPos[3] == (std::array<int32_t, 4>{1, 2, 1, 1}));
+
+    context.Context().SetMultiPlayer(nullptr);
+    tiny.System().ObjectMap.reset();
 }
 
 /// <summary>

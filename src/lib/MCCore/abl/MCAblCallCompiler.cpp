@@ -555,6 +555,9 @@ namespace
                   {MCAblArgument::Integer, MCAblArgument::Integer})}, // HbTerrainObjectId
             {MCAblRoutineKey::GetVehiclePartId, Call(MCAblCallForm::Arguments, MCAblResult::Integer,
                                                      {MCAblArgument::Integer, MCAblArgument::Integer})}, // HbVehicleId
+            {MCAblRoutineKey::GetVehicleId, Call(MCAblCallForm::Arguments, MCAblResult::Integer,
+                                                 {MCAblArgument::Integer, MCAblArgument::Integer,
+                                                  MCAblArgument::Integer})}, // authored vehicle group member
             {MCAblRoutineKey::GetWeaponAmmo, Call(MCAblCallForm::Arguments, MCAblResult::Integer,
                                                   {MCAblArgument::Integer, MCAblArgument::Integer})}, // HbGetWeaponAmmo
             {MCAblRoutineKey::ObjectStatusCount,

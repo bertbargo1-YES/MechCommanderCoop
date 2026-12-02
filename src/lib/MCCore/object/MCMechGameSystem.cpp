@@ -14,7 +14,40 @@ float RankVersusChassisCombatModifier[4][5] = {{0.0f, 0.0f, -5.0f, -15.0f, -25.0
                                                {0.0f, 5.0f, 0.0f, -5.0f, -15.0f},
                                                {0.0f, 10.0f, 5.0f, 0.0f, -5.0f},
                                                {0.0f, 15.0f, 10.0f, 5.0f, 0.0f}};
-float WeaponFireModifiers[30] = {0.0f,   -10.0f, -20.0f, -98.0f, -85.0f, -88.0f, 50.0f, 0.0f, -5.0f, -15.0f,
+const float CampaignRankChassisCombatModifier[4][5] = {{0.0f, 0.0f, -10.0f, -25.0f, -40.0f},
+                                                       {0.0f, 5.0f, 0.0f, -10.0f, -25.0f},
+                                                       {0.0f, 10.0f, 5.0f, 0.0f, -5.0f},
+                                                       {0.0f, 15.0f, 10.0f, 5.0f, 0.0f}};
+
+auto WeightClassOfTonnage(float tonnage) -> int32_t
+{
+    // The classes the Logistics screens use: 35 tons is light, 55 tons medium, 75 tons heavy and assault starts at 80
+    // (the original game's own boundaries were 35, 55 and 75).
+    if (tonnage < 40.0f)
+    {
+        return 1;
+    }
+
+    if (tonnage < 60.0f)
+    {
+        return 2;
+    }
+
+    return tonnage >= 80.0f ? 4 : 3;
+}
+
+auto PilotChassisModifier(int32_t rank, int32_t weightClass, bool campaignRules) -> float
+{
+    if (rank < 0 || rank > 3 || weightClass < 0 || weightClass > 4)
+    {
+        return 0.0f;
+    }
+
+    return campaignRules && CampaignHarshPilotPenalties ? CampaignRankChassisCombatModifier[rank][weightClass]
+                                                        : RankVersusChassisCombatModifier[rank][weightClass];
+}
+
+float WeaponFireModifiers[30] ={0.0f,   -10.0f, -20.0f, -98.0f, -85.0f, -88.0f, 50.0f, 0.0f, -5.0f, -15.0f,
                                  -25.0f, 5.0f,   0.0f,   -5.0f,  -15.0f, 10.0f,  5.0f,  0.0f, -5.0f, 15.0f,
                                  10.0f,  5.0f,   0.0f,   0.0f,   0.0f,   0.0f,   0.0f,  0.0f, 0.0f,  0.0f};
 int32_t AttackerMoveModifier[9] = {0, 0, 10, 20, 10, 5, 30, 0, 0};

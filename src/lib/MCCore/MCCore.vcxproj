@@ -266,6 +266,7 @@
     <ClCompile Include="network\MCMultiPlayer.cpp" />
     <ClCompile Include="network\MCMultiPlayerHandlers.cpp" />
     <ClCompile Include="network\MCMultiPlayerSend.cpp" />
+    <ClCompile Include="network\MCMultiPlayerTransfer.cpp" />
     <ClCompile Include="network\MCWorldStateChunk.cpp" />
     <ClCompile Include="object\MCAIControl.cpp" />
     <ClCompile Include="object\MCArtillery.cpp" />
@@ -639,6 +640,7 @@
     <ClInclude Include="main\MCGameSession.h" />
     <ClInclude Include="main\MCGameStrings.h" />
     <ClInclude Include="main\MCInventoryList.h" />
+    <ClInclude Include="main\MCCoopDiagnostics.h" />
     <ClInclude Include="main\MCLogistics.h" />
     <ClInclude Include="main\MCLogisticsShared.h" />
     <ClInclude Include="main\MCLogMech.h" />
@@ -662,6 +664,7 @@
     <ClInclude Include="mission\MCScenarioObjectives.h" />
     <ClInclude Include="mission\MCScenarioPart.h" />
     <ClInclude Include="mission\MCScenarioReading.h" />
+    <ClInclude Include="network\MCCoopUnitTransfer.h" />
     <ClInclude Include="network\MCMPGameConfiguration.h" />
     <ClInclude Include="network\MCMultiPlayer.h" />
     <ClInclude Include="network\MCMultiPlayerHandlers.h" />

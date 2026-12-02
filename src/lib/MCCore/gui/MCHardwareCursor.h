@@ -18,6 +18,21 @@ MCCursorImage MCCursorImageFromShape(std::span<const uint8_t> shapeTable, int32_
 /// <summary>The whole of <paramref name="pane"/> as an opaque cursor picture with its hot spot at (hotX, hotY).</summary>
 MCCursorImage MCCursorImageFromPane(const MCPane& pane, int32_t hotX, int32_t hotY);
 
+/// <summary>
+/// The shape number of the star cursor shown while a unit hand-over to co-op player 1 is armed (Ctrl+Alt+F1); players
+/// 2 and 3 have the next two shapes (red, blue and green stars with their number in the middle). The game has no such
+/// shapes: <see cref="MCHardwareCursorPreload"/> makes them in code, past the shapes <c>cursors.pak</c> holds. They
+/// exist only as system cursors, not for the drawn (software) cursor.
+/// </summary>
+inline constexpr int32_t MCHandOverCursorShape = 120;
+
+/// <summary>
+/// A five-pointed star as a cursor picture, 27 x 27 with its hot spot at the middle: <paramref name="fillIndex"/>
+/// inside, <paramref name="outlineIndex"/> in a one-pixel ring around it, transparent beyond. A <paramref name="digit"/>
+/// of 1 to 3 is drawn in <paramref name="digitIndex"/>, three pixels wide and five tall, in the middle.
+/// </summary>
+MCCursorImage MCStarCursorImage(uint8_t fillIndex, uint8_t outlineIndex, uint8_t digitIndex = 0, int32_t digit = 0);
+
 /// <summary>Makes the system cursors of every loaded shape in <paramref name="shapes"/>; <c>aSystem::init</c> calls it.</summary>
 void MCHardwareCursorPreload(std::span<const MCRegisteredBlock> shapes);
 

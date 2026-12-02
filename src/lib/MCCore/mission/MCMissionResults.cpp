@@ -5,11 +5,14 @@
 #include "object/MCSensorSystem.h"
 #include "lib/MCMsvcSort.h"
 #include "mission/MCScenario.h"
+#include "main/MCCoopDiagnostics.h"
 #include "object/MCForces.h"
+#include "object/MCGroundVehicle.h"
 #include "object/MCMechWarrior.h"
 #include "object/MCMover.h"
 #include "object/MCMoverGameSystem.h"
 #include "object/MCObjectSystem.h"
+#include "network/MCMultiPlayer.h"
 
 const std::array<int32_t, 4> ResultsSkillOrder = {SkillGunnery, SkillPiloting, SkillJumping, SkillSensors};
 
@@ -17,6 +20,17 @@ namespace
 {
     /// <summary>Warrior status of a dead pilot.</summary>
     constexpr int32_t PilotDead = 4;
+
+    /// <summary>
+    /// Whether a pilot's unit puts the pilot on the results: a BattleMech, or a ground vehicle crewed by a campaign pilot
+    /// (the built-in crews of exempt, scripted and enemy vehicles never are).
+    /// </summary>
+    bool IsPilotResultsUnit(const MCMover& unit)
+    {
+        return unit.ObjectClass == MCObjectClass::BattleMech ||
+               (unit.ObjectClass == MCObjectClass::GroundVehicle &&
+                static_cast<const MCGroundVehicle&>(unit).HasCampaignPilot);
+    }
 
     /// <summary>The kinds of kill a warrior counts.</summary>
     constexpr int32_t KillKinds = 7;
@@ -83,7 +97,10 @@ auto HomeSideLost(uint32_t scenarioResult, int32_t homeAlignment) -> bool
            (scenarioResult == 2 && homeAlignment == 1);
 }
 
-auto GatherSinglePlayerResults(const MCScenario& scenario, uint32_t scenarioResult) -> MCMissionResults
+namespace
+{
+auto GatherCampaignResults(const MCScenario& scenario, uint32_t scenarioResult, bool networkPlayerOnly)
+    -> MCMissionResults
 {
     MCMissionResults results;
     MCMissionStatistics& statistics = results.Statistics;
@@ -111,14 +128,16 @@ auto GatherSinglePlayerResults(const MCScenario& scenario, uint32_t scenarioResu
         {
             statistics.PlayerUnitsHit++;
 
-            if (object->ObjectClass == MCObjectClass::BattleMech && static_cast<MCMover&>(*object).NetPlayerId != -1)
+            if (object->ObjectClass == MCObjectClass::BattleMech &&
+                (!networkPlayerOnly || static_cast<MCMover&>(*object).NetPlayerId != -1))
             {
                 statistics.PlayerMechsDestroyed++;
             }
         }
     }
 
-    // The lines the screen has room for: the home side's awake 'Mechs that have a network player id.
+    // The campaign screen lists the player's awake 'Mechs. In co-op, every home-side commander belongs to the shared
+    // campaign party, even though only this peer's movers have a local network player id.
     size_t lines = 0;
 
     for (uint32_t i = 1; i <= scenario.NumWarriors(); i++)
@@ -132,8 +151,8 @@ auto GatherSinglePlayerResults(const MCScenario& scenario, uint32_t scenarioResu
 
         const auto vehicle = std::static_pointer_cast<MCMover>(LockObject(warrior->Vehicle));
 
-        if (vehicle != nullptr && vehicle->GetAwake() && vehicle->ObjectClass == MCObjectClass::BattleMech &&
-            warrior->Alignment == HomeTeam()->Alignment && vehicle->NetPlayerId != -1)
+        if (vehicle != nullptr && vehicle->GetAwake() && IsPilotResultsUnit(*vehicle) &&
+            warrior->Alignment == HomeTeam()->Alignment && (!networkPlayerOnly || vehicle->NetPlayerId != -1))
         {
             lines++;
         }
@@ -151,7 +170,7 @@ auto GatherSinglePlayerResults(const MCScenario& scenario, uint32_t scenarioResu
 
         const auto vehicle = std::static_pointer_cast<MCMover>(LockObject(warrior->Vehicle));
 
-        if (vehicle == nullptr || vehicle->ObjectClass != MCObjectClass::BattleMech || !vehicle->GetAwake())
+        if (vehicle == nullptr || !IsPilotResultsUnit(*vehicle) || !vehicle->GetAwake())
         {
             continue;
         }
@@ -166,8 +185,12 @@ auto GatherSinglePlayerResults(const MCScenario& scenario, uint32_t scenarioResu
             continue;
         }
 
-        // Port fix: the fill loop doesn't test the network player id or the alignment the count did, so it can find
-        // more pilots than the original allocated for; the extra ones are left off the screen.
+        // Match the line count above: campaign co-op includes every pilot assigned to a home-side commander.
+        if (networkPlayerOnly && vehicle->NetPlayerId == -1)
+        {
+            continue;
+        }
+
         if (results.Pilots.size() >= lines)
         {
             continue;
@@ -182,6 +205,11 @@ auto GatherSinglePlayerResults(const MCScenario& scenario, uint32_t scenarioResu
                 static_cast<float>(vehicle->SensorSystem.lock()->TotalContacts) * SensorSkill;
         }
 
+        std::array<float, NumSkills> ranksBefore{};
+        std::array<float, NumSkills> pointsBefore{};
+        std::array<int32_t, NumSkills> skillUps{};
+        std::copy_n(warrior->SkillRank, NumSkills, ranksBefore.begin());
+        std::copy_n(warrior->SkillPoints, NumSkills, pointsBefore.begin());
         warrior->SkillPoints[SkillPiloting] += warrior->SkillRank[SkillPiloting];
         entry.OldRank = static_cast<int8_t>(warrior->Rank);
 
@@ -191,19 +219,71 @@ auto GatherSinglePlayerResults(const MCScenario& scenario, uint32_t scenarioResu
 
             if (scenarioResult > 3)
             {
-                ApplySkillUps(warrior->SkillRank[skill], warrior->SkillPoints[skill], MaxPilotSkill);
+                skillUps[static_cast<size_t>(skill)] =
+                    ApplySkillUps(warrior->SkillRank[skill], warrior->SkillPoints[skill], MaxPilotSkill);
             }
         }
 
         warrior->CalcRank();
         Assert(entry.OldRank <= static_cast<int8_t>(warrior->Rank), 0, "Hey, how'd we drop in rank???");
         entry.SortKey = PilotSortKey(static_cast<int8_t>(warrior->Rank), warrior->Callsign);
+        if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCMP: results pilot scenarioIndex={} callsign={} part={} commander={} netPlayer={} "
+                "rankBefore={} rankAfter={} skillsBefore=[{:.2f},{:.2f},{:.2f},{:.2f}] "
+                "skillsAfter=[{:.2f},{:.2f},{:.2f},{:.2f}] gunneryPointsBefore={:.2f} gunneryPointsAfter={:.2f}",
+                i, warrior->Callsign, vehicle->PartId, vehicle->GetCommanderId(), vehicle->NetPlayerId,
+                static_cast<int32_t>(entry.OldRank), warrior->Rank, ranksBefore[0], ranksBefore[1], ranksBefore[2],
+                ranksBefore[3], warrior->SkillRank[0], warrior->SkillRank[1], warrior->SkillRank[2],
+                warrior->SkillRank[3], pointsBefore[SkillGunnery], warrior->SkillPoints[SkillGunnery]));
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCMP: results gunnery pilot={} mechPart={} commander={} netPlayer={} before={:.2f} after={:.2f} "
+                "skillUps={} pointsBefore={:.2f} pointsAfter={:.2f}",
+                warrior->Callsign, vehicle->PartId, vehicle->GetCommanderId(), vehicle->NetPlayerId,
+                ranksBefore[SkillGunnery], warrior->SkillRank[SkillGunnery], skillUps[SkillGunnery],
+                pointsBefore[SkillGunnery],
+                warrior->SkillPoints[SkillGunnery]));
+        }
     }
 
     SortPilotResults(results.Pilots);
+    if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        multiplayer != nullptr && multiplayer->CooperativeCampaign)
+    {
+        if (multiplayer->IsHost)
+        {
+            for (const MCMissionPilotResult& result : results.Pilots)
+            {
+                if (const std::shared_ptr<MCMechWarrior> warrior = result.Warrior.lock())
+                {
+                    multiplayer->SendCampaignPilotResults(*warrior);
+                }
+            }
+        }
+        else
+        {
+            // A fast host can send these before a guest processes EndScenario; apply queued snapshots after the local
+            // rows capture their pre-mission values so the card compares the same before/after skill ranks.
+            multiplayer->CampaignPilotResultsGathered = true;
+            multiplayer->ApplyPendingCampaignPilotResults();
+        }
+    }
+
     // Only the first nine objectives' points count.
     results.ResourcePointsEarned = scenario.Objectives.SucceededPoints();
     return results;
+}
+}
+
+auto GatherSinglePlayerResults(const MCScenario& scenario, uint32_t scenarioResult) -> MCMissionResults
+{
+    return GatherCampaignResults(scenario, scenarioResult, true);
+}
+
+auto GatherCooperativeCampaignResults(const MCScenario& scenario, uint32_t scenarioResult) -> MCMissionResults
+{
+    return GatherCampaignResults(scenario, scenarioResult, false);
 }
 
 auto GatherMultiplayerResults(const MCScenario& scenario) -> MCMissionResults

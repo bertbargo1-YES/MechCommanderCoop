@@ -21,7 +21,10 @@ auto MCPurVehicleList::ModVehicle(std::string_view fileName, int32_t delta) -> i
         if (vehicle->Data->FileName == fileName)
         {
             int32_t& stock = vehicle->Data->NumAvailable;
-            stock = std::max(stock + delta, 0);
+            if (stock >= 0)
+            {
+                stock = std::max(stock + delta, 0);
+            }
             return 0;
         }
     }
@@ -59,6 +62,7 @@ auto MCPurVehicleList::AddVehicle(std::string_view fileName, int32_t count) -> v
     }
 
     file.ReadIdLong("DescIndex", data.DescIndex);
+    data.Chassis = file.Read<uint32_t>("Chassis").value_or(0);
     data.LoadDescription(data.DescIndex);
     data.Name = LoadGameString(static_cast<uint32_t>(data.DescIndex + 700), 0x7f);
 

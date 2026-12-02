@@ -76,6 +76,9 @@ public:
     /// <summary>One frame of the state machine.</summary>
     int32_t Run();
 
+    /// <summary>Marks and reports the first co-op tactical update for the current scenario.</summary>
+    bool MarkFirstCooperativeScenarioRunTraced();
+
     /// <summary>
     /// Leaves logistics and starts scenario <paramref name="scenarioName"/>: creates the results screen and the
     /// scenario, and hooks <c>PlayScenario</c> and the interface callback.
@@ -138,6 +141,9 @@ public:
     /// count.
     /// </summary>
     int32_t EndScenarioRequested = 0;
+
+    /// <summary>Set by the host's campaign-advance message; consumed after the results screen network pump.</summary>
+    bool CooperativeCampaignAdvanceReceived = false;
     /// <summary>Set when the last scenario of the campaign is won.</summary>
     bool GameOver = false;
     /// <summary>Runs <c>PlayScenario</c> every frame while a scenario is up.</summary>
@@ -169,6 +175,8 @@ private:
     bool _FeatureMusicPlaying = false;
     /// <summary>The scenario <see cref="RequestScenario"/> asked for, until <see cref="Run"/> starts it.</summary>
     std::optional<std::string> _RequestedScenario;
+    /// <summary>Whether the first co-op tactical update for the current scenario has been traced.</summary>
+    bool _FirstCooperativeScenarioRunTraced = false;
 };
 
 /// <summary>The mission (null before the game's start-up makes it).</summary>

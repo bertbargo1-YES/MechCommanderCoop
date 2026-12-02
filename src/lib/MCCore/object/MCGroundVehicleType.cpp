@@ -8,6 +8,7 @@
 #include "iface/MCTacticalInterface.h"
 #include "lib/MCFatal.h"
 #include "lib/MCFitIniFile.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCMissionGlobals.h"
 #include "mission/MCScenario.h"
 #include "network/MCMultiPlayer.h"
@@ -341,6 +342,50 @@ auto MCGroundVehicleType::HandleCollision(MCGameObject& collidee, MCGameObject& 
     return 0;
 }
 
+namespace
+{
+    /// <summary>
+    /// Decides the fate of the campaign pilot of a destroyed company vehicle, once: a configurable chance of death
+    /// (<see cref="CampaignVehiclePilotDeathPercent"/>), otherwise survival, no injuries. The host (or a single-player
+    /// game) rolls; a guest never rolls and learns the outcome in the host's pilot results. Vehicles without a campaign
+    /// pilot (exempt types, scripted units, enemies) are untouched.
+    /// </summary>
+    void ResolveCampaignPilotCasualty(MCGroundVehicle& vehicle)
+    {
+        if (!vehicle.HasCampaignPilot || vehicle.CampaignPilotCasualtyResolved)
+        {
+            return;
+        }
+
+        vehicle.CampaignPilotCasualtyResolved = true;
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+
+        if (multiplayer != nullptr && multiplayer->IsServer == 0)
+        {
+            return;
+        }
+
+        const std::shared_ptr<MCMechWarrior> pilot = vehicle.GetPilot();
+        const int32_t roll = RandomNumber(100);
+        const bool died = CampaignVehiclePilotDies(roll);
+        // The same fate shows on this client (the skull or the parachute) and goes to every guest, once.
+        vehicle.ApplyCampaignPilotOutcome(died);
+
+        if (multiplayer != nullptr && multiplayer->CooperativeCampaign && multiplayer->IsHost)
+        {
+            multiplayer->SendCampaignVehiclePilotOutcome(vehicle.PartId, died);
+        }
+
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP_IDMAP;event=campaign_vehicle_pilot_casualty;mission={};part={};pilot={};roll={};deathPercent={};"
+            "died={};time={:.1f};role={}",
+            Scenario() != nullptr ? Scenario()->ScenarioScript : "<none>", vehicle.PartId,
+            pilot != nullptr ? pilot->Callsign : std::string("<none>"), roll, CampaignVehiclePilotDeathPercent,
+            vehicle.CampaignPilotDied, ActualTime,
+            multiplayer == nullptr ? "single_player" : (multiplayer->IsHost ? "host" : "guest")));
+    }
+}
+
 auto MCGroundVehicleType::HandleDestruction(MCGameObject& collidee, uint32_t colliderId) -> int
 {
     auto& vehicle = static_cast<MCGroundVehicle&>(collidee);
@@ -362,9 +407,28 @@ auto MCGroundVehicleType::HandleDestruction(MCGameObject& collidee, uint32_t col
 
     vehicle.DeathTimer = 0.0f;
 
-    if (vehicle.Withdrawing == 0)
+    if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        multiplayer != nullptr && multiplayer->CooperativeCampaign)
+    {
+        // Diagnostic: a vehicle with its withdrawing flag set when it is destroyed counts as withdrawn, not dead.
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP_IDMAP;event=vehicle_destruction;mission={};part={};commander={};withdrawing={};exit_reached={};"
+            "current_order={};x={:.0f};y={:.0f};time={:.1f};role={}",
+            Scenario() != nullptr ? Scenario()->ScenarioScript : "<none>", vehicle.PartId, vehicle.GetCommanderId(),
+            vehicle.Withdrawing, vehicle.ExitReached, static_cast<int32_t>(vehicle.GetPilot()->CurTacOrder.Code),
+            vehicle.Position.X, vehicle.Position.Y, ActualTime,
+            multiplayer->IsHost ? "host" : "guest"));
+    }
+
+    // In a co-op campaign a vehicle counts as withdrawn only if it reached its exit (zone, extraction point or the map
+    // edge); one that is destroyed anywhere else counts as destroyed whatever its withdraw flag says.
+    const bool withdrawn = MCCoopWithdrawal::CountsAsWithdrawn(
+        MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign, vehicle.Withdrawing != 0, vehicle.ExitReached);
+
+    if (!withdrawn)
     {
         vehicle.GetPilot()->TriggerAlarm(MCPilotAlarmType::VehicleDestroyed, colliderId);
+        ResolveCampaignPilotCasualty(vehicle);
         vehicle.DeathExplosionDone = false;
         vehicle.Status = 2;
 
@@ -380,6 +444,8 @@ auto MCGroundVehicleType::HandleDestruction(MCGameObject& collidee, uint32_t col
     else
     {
         vehicle.GetPilot()->TriggerAlarm(MCPilotAlarmType::VehicleWithdrawn, 0);
+        // Co-op host: the guests' copies run no brain and have no Withdraw order, so they are told.
+        vehicle.ReportNetWithdrawal();
     }
 
     TacticalInterface()->RemoveMech(vehicle.PartId);

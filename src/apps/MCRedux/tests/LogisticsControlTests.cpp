@@ -760,6 +760,47 @@ TEST_CASE("logistics: a sale's spinner is locked (but a component sale's), one i
     ResourcePoints = savedPoints;
 }
 
+TEST_CASE("logistics: the buy/sell box stays in front of a screen whose rows are raised while it is open")
+{
+    LogisticsScreen screen;
+    // A screen with a list pane and a row on it, as the shop and the Mech Bay have, and the box beside the screen on
+    // the screen window.
+    auto make = [](int32_t x, int32_t y, int32_t width, int32_t height, const std::shared_ptr<MCGuiObject>& parent)
+    {
+        MCGuiOwned<MCGuiObject> object = MCMakeGui<MCGuiObject>();
+        object->Init(x, y, width, height, {});
+        parent->AddChild(object);
+        return object;
+    };
+    auto front = [] { return ScreenWindow()->Child(ScreenWindow()->NumberOfChildren() - 1).get(); };
+
+    MCGuiOwned<MCGuiObject> shop = make(0, 0, 640, 480, ScreenWindow());
+    MCGuiOwned<MCGuiObject> pane = make(0, 0, 200, 300, shop);
+    MCGuiOwned<MCGuiObject> row = make(0, 0, 200, 20, pane);
+    MCGuiOwned<MCPurchaseDlg> dialog = MCMakeGui<MCPurchaseDlg>();
+    dialog->MCLogDialogBox::Init(0xe5, 0xa2, 0xb5, 0x9c);
+    ScreenWindow()->AddChild(dialog);
+    CHECK_EQ(dialog->Depth(), MCLogDialogBox::FrontDepth);
+    CHECK(dialog->Depth() > shop->Depth());
+
+    // Opening the box raises it (Activate). A guest's refit reaching the host then lays the stock rows out again, and
+    // every row raises its pane and its screen (SetUpCompInv): the box stays in front.
+    dialog->BringToFront(false);
+    CHECK(front() == dialog.get());
+    row->BringToFront(false);
+    CHECK(front() == dialog.get());
+
+    // At the screen's own depth, where the box was until package 512, the same raise puts the screen over it.
+    MCGuiOwned<MCGuiObject> atScreenDepth = make(0xe5, 0xa2, 0xb5, 0x9c, ScreenWindow());
+    atScreenDepth->BringToFront(false);
+    row->BringToFront(false);
+    const int32_t count = ScreenWindow()->NumberOfChildren();
+    REQUIRE(count >= 3);
+    CHECK(ScreenWindow()->Child(count - 1).get() == dialog.get());
+    CHECK(ScreenWindow()->Child(count - 2).get() == shop.get());
+    CHECK(ScreenWindow()->Child(count - 3).get() == atScreenDepth.get());
+}
+
 // The message dialogs
 
 TEST_CASE("game: the message dialog grows a middle piece for every two lines, and its keys answer (Escape runs OK too, "

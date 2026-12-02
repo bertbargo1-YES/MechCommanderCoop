@@ -44,6 +44,9 @@ public:
     /// </summary>
     void OnSellConfirmed(int32_t result) const;
 
+    /// <summary>Adds the undamaged weapons and equipment of a sold mech to the spare components.</summary>
+    static void ReturnComponentsToSpares(const MCLogMech& sold);
+
     /// <summary>The cached small damage diagram (0x1c x 0x1e).</summary>
     std::shared_ptr<MCLogPort> DiagramPort;
     /// <summary>The mech (null once it is gone); the caller keeps it as its pin.</summary>

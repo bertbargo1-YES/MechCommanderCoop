@@ -34,6 +34,25 @@
 
 using namespace MCScreenInput;
 
+TEST_CASE("campaign co-op drop weight is raised for MIS0401 and MCX0302 only and never lowered")
+{
+    // MIS0401 authors 15 tons; three players cannot each field a unit on that.
+    CHECK_EQ(CooperativeCampaignDropWeight("MIS0401", 15), 50);
+    CHECK_EQ(CooperativeCampaignDropWeight("mis0401", 15), 50);
+    CHECK_EQ(CooperativeCampaignDropWeight("MIS0401", 100), 100);
+
+    // Other missions keep their authored weights, including the next lowest ones.
+    CHECK_EQ(CooperativeCampaignDropWeight("MCX0302", 70), 75);
+    CHECK_EQ(CooperativeCampaignDropWeight("mcx0302", 70), 75);
+    CHECK_EQ(CooperativeCampaignDropWeight("MCX0302", 100), 100);
+    CHECK_EQ(CooperativeCampaignDropWeight("MCX03020", 70), 70);
+    CHECK_EQ(CooperativeCampaignDropWeight("MCX0303", 70), 70);
+    CHECK_EQ(CooperativeCampaignDropWeight("MIS0102", 80), 80);
+    CHECK_EQ(CooperativeCampaignDropWeight("MIS0101", 85), 85);
+    CHECK_EQ(CooperativeCampaignDropWeight("MIS04010", 15), 15);
+    CHECK_EQ(CooperativeCampaignDropWeight("", 15), 15);
+}
+
 TEST_CASE("logistics: the stored version matches the build on its first 13 characters and a dot")
 {
     constexpr std::string_view build = "MCX v1.8 1234";
@@ -497,6 +516,17 @@ TEST_CASE_ISOLATED("game: a saved campaign loads back with its units, pilots, sp
     // A spare part and some points of the player's own, so the save holds more than the campaign's start.
     logistics->ComponentInventory->Items.front()->Count += 3;
     ResourcePoints += 1234;
+    const auto setOwnerSlot = [](auto& parts, uint32_t ownerSlot)
+    {
+        for (const auto& part : parts)
+        {
+            part->CooperativeOwnerSlot = ownerSlot;
+        }
+    };
+    setOwnerSlot(logistics->MechList->Mechs, 2);
+    setOwnerSlot(logistics->ForceMechList->Mechs, 2);
+    setOwnerSlot(logistics->VehicleList->Vehicles, 2);
+    setOwnerSlot(logistics->ForceVehicleList->Vehicles, 2);
     const CampaignState saved = TakeState(*logistics);
     REQUIRE_EQ(logistics->SaveCampaign("p3roundtrip"), 0);
 
@@ -514,6 +544,14 @@ TEST_CASE_ISOLATED("game: a saved campaign loads back with its units, pilots, sp
     CHECK(loaded.Components == saved.Components);
     CHECK_EQ(loaded.Points, saved.Points);
     CHECK_EQ(loaded.Mission, saved.Mission);
+    const auto hasOwnerSlot = [](const auto& parts, uint32_t ownerSlot)
+    {
+        return std::ranges::all_of(parts, [ownerSlot](const auto& part) { return part->CooperativeOwnerSlot == ownerSlot; });
+    };
+    CHECK(hasOwnerSlot(logistics->MechList->Mechs, 2));
+    CHECK(hasOwnerSlot(logistics->ForceMechList->Mechs, 2));
+    CHECK(hasOwnerSlot(logistics->VehicleList->Vehicles, 2));
+    CHECK(hasOwnerSlot(logistics->ForceVehicleList->Vehicles, 2));
     MCFileSystem::RemoveFile(GamePath(SavePath, "p3roundtrip", ".sav"));
     MCFileSystem::RemoveFile(GamePath(SavePath, "p3roundtrip", ".pur"));
 }

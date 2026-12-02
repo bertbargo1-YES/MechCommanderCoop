@@ -8,6 +8,7 @@ auto ReadScenarioPart(MCFitIniFile& file, int32_t number) -> MCPart
     RequireFitBlock(file, std::format("Part{}", number), " Could not find PartNumber Block ");
     part.ObjNumber = RequireFit<uint32_t>(file, "ObjectNumber", " Could not find ObjectNumber in PartNumber Block ");
     part.ControlType = RequireFit<uint32_t>(file, "ControlType", " Could not find ControlType in PartNumber Block ");
+    part.PlayerPart = OptionalFit<bool>(file, "PlayerPart", false);
     part.ControlDataType =
         RequireFit<uint32_t>(file, "ControlDataType", " Could not find ControlDataType in PartNumber Block ");
     part.ProfileName =

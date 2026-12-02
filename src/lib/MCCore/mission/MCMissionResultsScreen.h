@@ -79,6 +79,9 @@ public:
     /// </summary>
     int32_t Activate();
 
+    /// <summary>Applies the host's final earned-RP snapshot to this guest's already-open summary.</summary>
+    void ApplyCampaignResultsSnapshot(int32_t resourcePointsEarned);
+
     /// <summary>Port-only: whether every step is shown (the debriefing text is up).</summary>
     bool Finished() const { return _Step == MCResultsStep::Done; }
 
@@ -123,6 +126,16 @@ private:
         int32_t Score = 0;
     };
 
+    /// <summary>The last co-op Gunnery values logged for a results row, to avoid one diagnostic per draw frame.</summary>
+    struct PilotGunneryDrawState
+    {
+        bool Logged = false;
+        int32_t OldSkill = 0;
+        float NewSkill = 0.0f;
+        int32_t OldPixels = 0;
+        int32_t NewPixels = 0;
+    };
+
     /// <summary>What the screen shows.</summary>
     MCMissionResults _Results;
     /// <summary>Which part of the screen the steps have reached.</summary>
@@ -131,6 +144,12 @@ private:
     int32_t _StepIndex = 0;
     /// <summary>The debriefing text box (the tactical map's text object, borrowed while the screen is up).</summary>
     std::weak_ptr<MCGuiScrollTextObject> _TextObject;
+    /// <summary>
+    /// Co-op: the salvage list's lines (text and colour) as they were when the screen took the text box over. The
+    /// box is the tactical map's and is rebuilt from the live salvage objects; if it has been emptied by the time the
+    /// debriefing is shown, these put the list back.
+    /// </summary>
+    std::vector<std::pair<std::string, uint8_t>> _SalvageLines;
     /// <summary>The "objective succeeded" mark (<c>guimr08.tga</c>).</summary>
     MCGuiOwned<MCGuiPort> _SuccessPort;
     /// <summary>The "objective failed" mark (<c>guimr07.tga</c>).</summary>
@@ -157,6 +176,8 @@ private:
     bool _SkipAnimation = false;
     /// <summary>Set once <see cref="Destroy"/> has ended the scenario.</summary>
     bool _ScenarioEnded = false;
+    /// <summary>Whether the first co-op results-card draw has been logged for this mission.</summary>
+    bool _CoopFirstDrawLogged = false;
     /// <summary>The resource points the count shows; -1 before the count starts.</summary>
     int32_t _ShownResourcePoints = -1;
     /// <summary>
@@ -164,6 +185,8 @@ private:
     /// <see cref="Activate"/>); null when the pilot has no icon.
     /// </summary>
     std::vector<MCGuiOwned<MCGuiPort>> _PilotIcons;
+    /// <summary>Per-row values last logged by the co-op results-card renderer.</summary>
+    std::vector<PilotGunneryDrawState> _PilotGunneryDrawStates;
     /// <summary>The multiplayer best pilot's icon picture (taken before the list's, as the original drew it).</summary>
     MCGuiOwned<MCGuiPort> _BestPilotIcon;
     /// <summary>Which side the multiplayer pilot list shows.</summary>

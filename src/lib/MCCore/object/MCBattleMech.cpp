@@ -20,6 +20,7 @@
 #include "lib/MCFitIniFile.h"
 #include "main/MCMissionGlobals.h"
 #include "main/MCGameStrings.h"
+#include "main/MCCoopDiagnostics.h"
 #include "mission/MCScenario.h"
 #include "network/MCMultiPlayer.h"
 #include "object/MCAIControl.h"
@@ -778,7 +779,18 @@ auto MCBattleMech::GetPositionFromHS(uint32_t hotSpot) -> MCVector3D
     auto& actor = static_cast<MCMechActor&>(*Appearance);
     const uint32_t gesture = MCMechActor::GetHotSpotIndex(static_cast<uint32_t>(actor.CurrentGesture));
     int32_t frameNumber = actor.CurrentFrame[0];
-    const std::span<const float> offsets = mechType.GestureHotSpots(gesture);
+
+    // Port fix (FixBadHotSpotData, always in a co-op campaign): the Thor's run and the Hollander's one bad frame read
+    // repaired hot spots, so shots start and hits show on the mech as drawn.
+    bool repaired = FixBadHotSpotData;
+
+    if (!repaired && !mechType.RepairedHotSpotPackets.empty())
+    {
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        repaired = multiplayer != nullptr && multiplayer->CooperativeCampaign;
+    }
+
+    const std::span<const float> offsets = mechType.GestureHotSpots(gesture, repaired);
     const int32_t numFrames = static_cast<int32_t>(mechType.NumFramesPerHotSpot[gesture]);
 
     if (numFrames <= frameNumber)
@@ -1101,11 +1113,13 @@ auto MCBattleMech::Update() -> int32_t
             // Every vertex travelled, the mech marks what it sees.
             if (Alignment == 1)
             {
-                Terrain()->MarkSeen(Position, Frame.J, 360.0f, GetProbeEffect() + Scenario()->MaxVisualRange, 1);
+                Terrain()->MarkSeen(Position, Frame.J, 360.0f, GetProbeEffect() + Scenario()->MaxVisualRange, 1,
+                                    PartId);
             }
             else if (Alignment == -1)
             {
-                Terrain()->MarkSeen(Position, Frame.J, 360.0f, GetProbeEffect() + Scenario()->MaxVisualRange, 2);
+                Terrain()->MarkSeen(Position, Frame.J, 360.0f, GetProbeEffect() + Scenario()->MaxVisualRange, 2,
+                                    PartId);
             }
 
             DistanceSinceMarkSeen = 0.0f;
@@ -1209,8 +1223,11 @@ auto MCBattleMech::Update() -> int32_t
                 const float dz = -stepPos.Z;
                 const float dy = Position.Y - stepPos.Y;
 
-                if (WarpFactor < std::sqrt(dx * dx + dz * dz + dy * dy))
+                const float hostStepMoved = NetChunkStepMoved(stepPos);
+
+                if (const float off = std::sqrt(dx * dx + dz * dz + dy * dy); WarpFactor < off)
                 {
+                    LogNetWarp(off, stepPos, hostStepMoved);
                     move.X = stepPos.X - Position.X;
                     move.Y = stepPos.Y - Position.Y;
                     move.Z = stepPos.Z;
@@ -1279,8 +1296,29 @@ auto MCBattleMech::Update() -> int32_t
 
         const int visibleNow = OnScreen();
 
-        if (Withdrawing != 0 && visibleNow == 0 && Pilot.lock()->Status != 2)
+        // The original withdraws a mech once it is off this machine's camera view. A co-op campaign withdraws it when
+        // it reaches its mission's exit zone or, with none, its own extraction point (MCCoopWithdrawal::LeavesNow): no
+        // camera decides.
+        const std::span<const MCCoopWithdrawal::Zone> exitZones = MCCoopWithdrawal::ActiveZones();
+        const bool cooperative = MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign;
+        const bool leaves = cooperative ? MCCoopWithdrawal::LeavesNow(exitZones, HasWithdrawGoal, WithdrawGoal.X,
+                                                                      WithdrawGoal.Y, Position.X, Position.Y)
+                                        : visibleNow == 0;
+
+        if (Withdrawing != 0 && Pilot.lock()->Status != 2 && leaves)
         {
+            if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+                multiplayer != nullptr && multiplayer->CooperativeCampaign)
+            {
+                LogCooperativeCampaignDiagnostic(std::format(
+                    "MCMP_IDMAP;event=vehicle_withdrawal;reason={};mission={};part={};commander={};x={:.0f};y={:.0f};"
+                    "time={:.1f};role={}",
+                    exitZones.empty() ? "extraction_point" : "exit_zone",
+                    Scenario() != nullptr ? Scenario()->ScenarioScript : "<none>", PartId, GetCommanderId(),
+                    Position.X, Position.Y, ActualTime, multiplayer->IsHost ? "host" : "guest"));
+            }
+
+            ExitReached = true;
             ObjType->HandleDestruction(*this, 0);
         }
 
@@ -1458,7 +1496,7 @@ auto MCBattleMech::Render() -> void
     }
     else
     {
-        const int32_t contactType = GetContactType(HomeTeam()->Id, tagged);
+        const int32_t contactType = DisplayedContactType(GetContactType(HomeTeam()->Id, tagged));
 
         if (contactType == 1)
         {
@@ -1544,9 +1582,12 @@ auto MCBattleMech::Render() -> void
         }
     }
 
-    // The selected mech's queued orders: waypoint markers, joined by lines when the queue is drawn as a path.
-    if (GetCommanderId() == HomeCommander()->GetId() && !WaypointMarkerShapes().empty() && Selected != 0 &&
-        Pilot.lock() != nullptr && Pilot.lock()->GetTacOrderQueueSize() > 0)
+    DrawWeaponRangeRings();
+
+    // The selected mech's queued orders: waypoint markers, joined by lines when the queue is drawn as a path. A co-op
+    // unit handed over keeps its owner's commander, so NetPlayerId >= 0 (a unit this machine commands) counts too.
+    if ((GetCommanderId() == HomeCommander()->GetId() || NetPlayerId >= 0) && !WaypointMarkerShapes().empty() &&
+        Selected != 0 && Pilot.lock() != nullptr && Pilot.lock()->GetTacOrderQueueSize() > 0)
     {
         MCTacticalOrder tacOrder;
         tacOrder.Reset();

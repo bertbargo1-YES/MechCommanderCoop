@@ -14,6 +14,7 @@
 #include "logistics/MCUnitLimits.h"
 #include "main/MCLogistics.h"
 #include "main/MCGameStrings.h"
+#include "network/MCMultiPlayer.h"
 #include "sound/MCSoundSystem.h"
 #include "vfx/MCVfxFunctions.h"
 
@@ -40,7 +41,7 @@ auto MCPilotPurchaseBlock::Destroy() -> void
     MCLogObject::Destroy();
 }
 
-auto MCPilotPurchaseBlock::OnHireConfirmed(int32_t result) const -> void
+auto MCPilotPurchaseBlock::OnHireConfirmed(int32_t result, bool playConfirmation) const -> void
 {
     if (result == 0)
     {
@@ -49,6 +50,11 @@ auto MCPilotPurchaseBlock::OnHireConfirmed(int32_t result) const -> void
 
     MCPurchaseScreen& screen = *GlobalLog()->PurchaseScreen;
     std::shared_ptr<MCPurPilotData> pilot = Pilot();
+    if (GlobalLog()->RequestCampaignPurchase(MCCampaignPurchaseKind::Pilot, pilot->FileName, 1))
+    {
+        return;
+    }
+
     float scrollPos = screen.UnitPane->ScrollPos;
     GlobalLog()->WarriorList->AddWarrior(pilot->FileName.data(), true);
     GlobalLog()->ReorderWarriors();
@@ -59,7 +65,12 @@ auto MCPilotPurchaseBlock::OnHireConfirmed(int32_t result) const -> void
     MCPurchaseScreen::RemovePilot(Row);
     screen.SetUpPilotPurchase();
     ResourcePoints -= GlobalLog()->PurchaseDialog->UnitCost;
-    SoundSystem()->PlayPilotSpeech(pilot->PilotAudio.data(), 2);
+    GlobalLog()->BroadcastCampaignPurchase(MCCampaignPurchaseKind::Pilot, pilot->FileName, 1);
+    // Only the purchaser hears the hire; every other client applies the same purchase silently.
+    if (playConfirmation)
+    {
+        SoundSystem()->PlayPilotSpeech(pilot->PilotAudio.data(), 2);
+    }
     screen.UnitPane->SetScrollPos(scrollPos);
 }
 

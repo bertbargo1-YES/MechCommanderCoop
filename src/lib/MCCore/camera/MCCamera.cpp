@@ -14,6 +14,7 @@
 #include "main/MCGamePaths.h"
 #include "main/MCMissionGlobals.h"
 #include "mission/MCScenario.h"
+#include "network/MCMultiPlayer.h"
 #include "object/MCBattleMech.h"
 #include "platform/MCNeverDestroyed.h"
 #include "object/MCBattleMechType.h"
@@ -715,12 +716,17 @@ auto MCCamera::Render() -> void
     {
         DarkenScreen();
 
-        if (PauseShape().Empty())
+        // Port: the host's multiplayer pause only darkens the view. The pause box looked too much like the quit
+        // prompt that Esc shows in multiplayer.
+        if (MultiPlayer() == nullptr)
         {
-            PauseShape() = LoadShape("pause", " Could not find Pause Shape ");
-        }
+            if (PauseShape().Empty())
+            {
+                PauseShape() = LoadShape("pause", " Could not find Pause Shape ");
+            }
 
-        AGShapeDraw(overlayPane, PauseShape().Bytes(), 0, static_cast<int32_t>(overlayHalfWidth), 60);
+            AGShapeDraw(overlayPane, PauseShape().Bytes(), 0, static_cast<int32_t>(overlayHalfWidth), 60);
+        }
     }
 
     if (GameAsked != 0)

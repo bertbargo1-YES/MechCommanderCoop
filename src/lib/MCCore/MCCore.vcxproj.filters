@@ -733,6 +733,9 @@
     <ClCompile Include="network\MCMultiPlayerSend.cpp">
       <Filter>network</Filter>
     </ClCompile>
+    <ClCompile Include="network\MCMultiPlayerTransfer.cpp">
+      <Filter>network</Filter>
+    </ClCompile>
     <ClCompile Include="network\MCWorldStateChunk.cpp">
       <Filter>network</Filter>
     </ClCompile>
@@ -1825,6 +1828,9 @@
     <ClInclude Include="main\MCGamePaths.h">
       <Filter>main</Filter>
     </ClInclude>
+    <ClInclude Include="main\MCCoopDiagnostics.h">
+      <Filter>main</Filter>
+    </ClInclude>
     <ClInclude Include="main\MCGameSession.h">
       <Filter>main</Filter>
     </ClInclude>
@@ -1898,6 +1904,9 @@
     </ClInclude>
     <ClInclude Include="mission\MCScenarioReading.h">
       <Filter>mission</Filter>
+    </ClInclude>
+    <ClInclude Include="network\MCCoopUnitTransfer.h">
+      <Filter>network</Filter>
     </ClInclude>
     <ClInclude Include="network\MCMPGameConfiguration.h">
       <Filter>network</Filter>

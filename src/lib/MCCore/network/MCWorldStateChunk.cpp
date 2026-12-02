@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "network/MCWorldStateChunk.h"
+#include "network/MCMultiPlayer.h"
 #include "ai/MCMoveGeometry.h"
 #include "lib/MCFatal.h"
 #include "object/MCGameObject.h"
@@ -186,7 +187,10 @@ bool MCWorldStateChunk::Unpack()
         case PilotKillStat:
         {
             Param2 = rest & 7;
-            Param1 = (packed >> 7) & 0x1f;
+            Param1 = (packed >> 7) &
+                     (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign
+                          ? MCMPCampaignMoverRoster::IndexMask
+                          : 0x1f);
             break;
         }
 

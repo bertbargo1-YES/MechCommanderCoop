@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "iface/MCFriendlyMechIcon.h"
+#include "ai/MCRefit.h"
 #include "ai/MCTacticalOrder.h"
 #include "camera/MCCamera.h"
 #include "camera/MCMainWindow.h"
@@ -11,10 +12,12 @@
 #include "iface/MCTacticalInterface.h"
 #include "lib/MCFatal.h"
 #include "lib/MCFile.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCGamePaths.h"
 #include "main/MCMissionGlobals.h"
 #include "network/MCMultiPlayer.h"
 #include "object/MCForces.h"
+#include "object/MCGroundVehicle.h"
 #include "object/MCMechWarrior.h"
 #include "object/MCMover.h"
 #include "object/MCObjectQueue.h"
@@ -45,6 +48,14 @@ namespace
         }
 
         if (camera == nullptr)
+        {
+            return;
+        }
+
+        // Port fix: a mover that does not exist yet has nothing to look at (MCX0301's dormant Clan Elites).
+        const auto target = std::dynamic_pointer_cast<MCGameObject>(mover);
+
+        if (target == nullptr || target->GetExists() == 0)
         {
             return;
         }
@@ -174,14 +185,17 @@ auto MCFriendlyMechIcon::Enter() -> void
                     break;
                 }
 
-                // One selected refit vehicle over a mover needing a refit: the refit mode.
-                if (iface->SelectedMovers.size() == 1 && static_cast<MCMover&>(*shown).NeedsRefit(0) != 0)
+                // One selected refit vehicle over a mover it can help (an ammo truck only one that needs ammunition;
+                // never a refit or ammo truck): the refit mode.
+                if (iface->SelectedMovers.size() == 1)
                 {
                     const auto selected = std::static_pointer_cast<MCGameObject>(
                         ObjectList()->FindObjectFromPart(iface->SelectedMovers[0]));
 
                     if (selected != nullptr && selected->ObjectClass == MCObjectClass::GroundVehicle &&
-                        selected->GetRefitPoints() > 0.0f)
+                        selected->GetRefitPoints() > 0.0f &&
+                        static_cast<MCMover&>(*shown).NeedsRefit(static_cast<MCMover&>(*selected).AmmoTruck |
+                                                                 RefitByTruck) != 0)
                     {
                         SetCursor(MCInterfaceCursor::Refit);
                         iface->SetMode(MCInterfaceMode::Refit);
@@ -255,10 +269,24 @@ auto MCFriendlyMechIcon::DrawIcon(MCGuiPort& target) -> void
     MCMechIcon::DrawIcon(target);
     FillPortBox(target, 2, 2, 0x31, 9, LanceColors[Lance]);
 
-    // A vehicle with a name shows it instead of its pilot.
+    // A vehicle with a name shows it instead of its pilot; one crewed by a campaign pilot shows the pilot's callsign
+    // (as a mech does), the same on the unit bar and on the mission results card.
     if (shown->ObjectClass == MCObjectClass::GroundVehicle)
     {
-        WhiteFont->WriteString(target.Frame(), 5, 3, shown->GetIfaceName(), -1);
+        const std::shared_ptr<MCMechWarrior> pilot = shown->GetPilot();
+        const bool campaignPilot = static_cast<MCGroundVehicle&>(*shown).HasCampaignPilot && pilot != nullptr;
+        const std::string_view label = campaignPilot && !pilot->Callsign.empty() ? std::string_view(pilot->Callsign)
+                                                                                : shown->GetIfaceName();
+        WhiteFont->WriteString(target.Frame(), 5, 3, label, -1);
+
+        // A campaign pilot who died shows the skull, and one who ejected the parachute (the images a mech's pilot
+        // portrait changes to), over the destroyed vehicle's diagram. Only these two states: a living pilot's portrait
+        // would cover the diagram.
+        if (campaignPilot && (ShowingWoundedPilot || ShowingDeadPilot))
+        {
+            // The images are 22 by 30, the destroyed image they cover 25 by 30.
+            VfxPaneCopy(PilotImage->Frame(), 0, 0, target.Frame(), DiagramX + 1, DiagramY, 0xfff);
+        }
         return;
     }
 
@@ -432,28 +460,64 @@ auto MCFriendlyMechIcon::SetID(int32_t newPartId) -> void
     IconBackground->Init(const_cast<char*>("guiub00.tga"));
     Port().InitView(IconBackground->Width(), IconBackground->Height());
 
-    MCFile shapeFile;
-
-    if (shapeFile.Open(GamePath(ArtPath, shapeName, ".shp")) != 0)
-    {
-        Fatal(0, "Unable to open damage display shape file");
-    }
-
+    const std::shared_ptr<MCObjectType> objectType = object->GetObjectType();
+    bool hasDamageDiagram = objectClass != MCObjectClass::GroundVehicle || objectType->IconNumber != 0;
     DamageShapes = {};
 
-    // An empty file still fails, as it did when the GUI heap's malloc(0) returned null.
-    if (shapeFile.GetLength() == 0)
+    if (hasDamageDiagram)
     {
-        shapeFile.Close();
-        Fatal(0, "Not enough memory for damage display shape file");
+        MCFile shapeFile;
+        const std::string shapeFileName = GamePath(ArtPath, shapeName, ".shp");
+
+        if (shapeFile.Open(shapeFileName) != 0)
+        {
+            // The selected Gold data set omits the Elemental damage diagram (MIS0302's Elemental3 requests
+            // data\\art\\vi10.shp). Leave that optional body diagram blank rather than aborting the mission.
+            // Keep missing diagrams fatal for other classes so required art problems remain visible.
+            if (objectClass == MCObjectClass::Elemental)
+            {
+                hasDamageDiagram = false;
+
+                if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+                {
+                    LogCooperativeCampaignDiagnostic(std::format(
+                        "MCFriendlyMechIcon: omitted unavailable Elemental damage diagram {} for part {} "
+                        "(object type {}, icon number {})",
+                        shapeFileName, newPartId, objectType->ObjTypeNum, objectType->IconNumber));
+                }
+            }
+            else
+            {
+                Fatal(0, std::format("Unable to open damage display shape file: {} for part {} (object class {}, "
+                                     "object type {}, icon number {})",
+                                     shapeFileName, newPartId, static_cast<int32_t>(objectClass),
+                                     objectType->ObjTypeNum, objectType->IconNumber));
+            }
+        }
+
+        // An empty file still fails, as it did when the GUI heap's malloc(0) returned null.
+        if (hasDamageDiagram && shapeFile.GetLength() == 0)
+        {
+            shapeFile.Close();
+            Fatal(0, "Not enough memory for damage display shape file");
+        }
+
+        if (hasDamageDiagram)
+        {
+            DamageShapes = MCRegisteredBlock(shapeFile.GetLength(), MCDataKind::Shapes);
+            shapeFile.Read(DamageShapes.Bytes());
+            shapeFile.Close();
+        }
+    }
+    else
+    {
+        // Several stock campaign vehicles intentionally have IconNumber=0 and no VI0.SHP. They still belong in the
+        // tactical unit roster; simply omit their body diagram.
+        DamageShapes = {};
     }
 
-    DamageShapes = MCRegisteredBlock(shapeFile.GetLength(), MCDataKind::Shapes);
-    shapeFile.Read(DamageShapes.Bytes());
-    shapeFile.Close();
-
     auto shown = std::static_pointer_cast<MCMover>(object);
-    NumParts = shown->NumBodyLocations();
+    NumParts = hasDamageDiagram ? shown->NumBodyLocations() : 0;
     Mover = object;
     PartId = newPartId;
 
@@ -483,6 +547,13 @@ auto MechIconHandleEvent(MCGuiObject& icon, MCGuiEvent& event) -> void
 
     if (event.Type == 6)
     {
+        // A unit hand-over is armed (Ctrl+Alt+F1-3): a right-click on the icon is for it, as the left one is.
+        if (iface->HandOverArmed >= 0 && mover != nullptr)
+        {
+            iface->HandOverMover(*mover);
+            return;
+        }
+
         CenterCameraOn(mover);
         return;
     }
@@ -493,6 +564,13 @@ auto MechIconHandleEvent(MCGuiObject& icon, MCGuiEvent& event) -> void
     }
 
     GuiSystem().Release();
+
+    // A unit hand-over is armed (Ctrl+Alt+F1-3): this click on the unit's icon is for it, not a selection.
+    if (iface->HandOverArmed >= 0)
+    {
+        iface->HandOverMover(*mover);
+        return;
+    }
 
     // An attack mode (or aimed shot, which only a mech can take) makes the selection attack this mover.
     MCInterfaceMode mode = iface->CurrentMode;

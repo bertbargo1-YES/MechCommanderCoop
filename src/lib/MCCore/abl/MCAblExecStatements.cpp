@@ -3,6 +3,8 @@
 #include "abl/MCAblRoutines.h"
 #include "abl/MCAblRuntime.h"
 #include "abl/MCAblSymbolTable.h"
+#include "main/MCCoopDiagnostics.h"
+#include "network/MCMultiPlayer.h"
 
 // Executing crunched statements, calls of declared functions (with the profile log) and the control structures.
 
@@ -227,6 +229,20 @@ auto MCAblRuntime::ExecDeclaredRoutineCall(const MCAblSymbol& routineIdPtr) -> M
     if (isLibraryCall)
     {
         SetModule(std::move(callerModule));
+    }
+
+    if (routineIdPtr.Name.starts_with("isdead"))
+    {
+        // Diagnostic (co-op): what a mission's isdead calls return, and whether the call ran in a library.
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        static int32_t loggedCalls = 0;
+        if (multiplayer != nullptr && multiplayer->CooperativeCampaign && loggedCalls < 20)
+        {
+            ++loggedCalls;
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCMP_IDMAP;event=abl_isdead_call;routine={};library_call={};library={};returned={}", routineIdPtr.Name,
+                isLibraryCall, std::to_underlying(routineIdPtr.Library), Top().Integer));
+        }
     }
 
     _Level = oldLevel;

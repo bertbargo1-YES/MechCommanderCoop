@@ -41,6 +41,7 @@ namespace
 
     constexpr uint8_t FlagMech = 1;
     constexpr uint8_t FlagClan = 2;
+    constexpr uint8_t CampaignForceMarker = 0xc7;
 }
 
 auto PackDeployForce(const MCDeployForce& force) -> std::vector<uint8_t>
@@ -53,9 +54,10 @@ auto PackDeployForce(const MCDeployForce& force) -> std::vector<uint8_t>
     message.Flags =
         static_cast<uint8_t>((force.IsMech ? FlagMech : 0) | (force.ClanSide ? FlagClan : 0) |
                              ((force.NameVariant & 3) << 2) | ((force.Lance & 3) << 4) | ((force.Slot & 3) << 6));
-    message.NameIndex = force.NameIndex;
-    message.PilotNameIndex = force.PilotNameIndex;
-    message.NumItems = static_cast<uint8_t>(force.Items.size());
+    message.NameIndex = force.CampaignUnit ? static_cast<uint8_t>(force.CampaignUnitIndex & 0xff) : force.NameIndex;
+    message.PilotNameIndex = force.CampaignUnit ? static_cast<uint8_t>(force.CampaignUnitIndex >> 8) : force.PilotNameIndex;
+    message.Padding = force.CampaignUnit ? CampaignForceMarker : 0;
+    message.NumItems = force.CampaignUnit ? 0 : static_cast<uint8_t>(force.Items.size());
     std::memcpy(bytes.data(), &message, sizeof(message));
 
     for (size_t index = 0; index < count; index++)
@@ -83,6 +85,12 @@ auto UnpackDeployForce(std::span<const uint8_t> message) -> std::optional<MCDepl
     force.Slot = static_cast<uint8_t>(header.Flags >> 6);
     force.NameIndex = header.NameIndex;
     force.PilotNameIndex = header.PilotNameIndex;
+    force.CampaignUnit = header.Padding == CampaignForceMarker;
+
+    if (force.CampaignUnit)
+    {
+        force.CampaignUnitIndex = static_cast<uint16_t>(header.NameIndex | (header.PilotNameIndex << 8));
+    }
 
     if (message.size() < sizeof(MCDeployForceMessage) + header.NumItems * 2u)
     {

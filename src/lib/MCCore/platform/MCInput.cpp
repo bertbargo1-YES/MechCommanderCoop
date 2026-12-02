@@ -701,19 +701,39 @@ namespace MCInput
             case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
                 close();
                 break;
+            // Port (diagnostic): what the player did to the window goes into the log with its time, so a fault seen
+            // after an alt-tab, a minimize or a switch between window and full screen can be matched to it.
             case SDL_EVENT_WINDOW_FOCUS_GAINED:
+                SDL_Log("MCWindow: focus gained");
                 activate(true);
                 break;
             case SDL_EVENT_WINDOW_FOCUS_LOST:
+                SDL_Log("MCWindow: focus lost");
                 activate(false);
+                break;
+            case SDL_EVENT_WINDOW_MINIMIZED:
+                SDL_Log("MCWindow: minimized");
+                break;
+            case SDL_EVENT_WINDOW_MAXIMIZED:
+                SDL_Log("MCWindow: maximized");
+                break;
+            case SDL_EVENT_WINDOW_RESTORED:
+                SDL_Log("MCWindow: restored");
+                break;
+            case SDL_EVENT_WINDOW_OCCLUDED:
+                SDL_Log("MCWindow: covered by another window");
                 break;
             case SDL_EVENT_WINDOW_EXPOSED:
                 send(WM_PAINT, 0, 0);
                 break;
-            case SDL_EVENT_WINDOW_RESIZED:
-            case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
             case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
             case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+                SDL_Log("MCWindow: %s", event.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN ? "entered full screen"
+                                                                                        : "left full screen");
+                applyMouseRect();
+                break;
+            case SDL_EVENT_WINDOW_RESIZED:
+            case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
             case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
                 // The picture moved inside the window.
                 applyMouseRect();

@@ -44,6 +44,20 @@ struct MCDifficultySettings
 /// <summary>The settings the last scenario read (they stay until the next one).</summary>
 extern MCDifficultySettings DifficultySettings;
 
+/// <summary>
+/// Whether this machine scales gunnery and weapon damage by the difficulty. The original does so only in a
+/// single-player game. Port: also on the host of a cooperative campaign, where the enemy is the single-player
+/// campaign's and the host's setting is the session's. The host simulates every unit and its hit results carry the
+/// damage to the guests, so a guest scales nothing itself (its own setting must not count). A versus game is unchanged.
+/// </summary>
+constexpr bool DifficultyScalesCombat(bool multiplayer, bool cooperativeCampaign, bool server)
+{
+    return !multiplayer || (cooperativeCampaign && server);
+}
+
+/// <summary><see cref="DifficultyScalesCombat(bool, bool, bool)"/> for the game being played.</summary>
+bool DifficultyScalesCombat();
+
 /// <summary>Scales <paramref name="skill"/> by the current difficulty (for the player when <paramref name="player"/>).</summary>
 float ApplyDifficultySkill(float skill, int player);
 

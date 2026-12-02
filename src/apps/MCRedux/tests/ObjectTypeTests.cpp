@@ -2,6 +2,9 @@
 #include "MCTest.h"
 #include "object/MCObjectType.h"
 #include "object/MCObjectTypeManager.h"
+#include "TestGame.h"
+#include "lib/MCPacketFile.h"
+#include "main/MCGamePaths.h"
 
 // ObjectTypeManager's teardown: the original dropped its type and object heaps whole, freeing the types still
 // loaded (kept ones and ones still counted as used) without their destructors. The port deletes those types, and its
@@ -65,4 +68,32 @@ TEST_CASE("object types: a type nobody uses is deleted when its last user goes")
     manager.Remove(*type.lock());
     CHECK(destroyed);
     CHECK(manager.Find(20) == nullptr);
+}
+
+// Diagnostic (2026-11-17): the game's own strike records, to tell the player's airstrikes (types 0-2, objects 249, 248
+// and 250) from the Clan's (types 4-6, objects 508, 507 and 509). Prints each record's text; no checks of its own.
+TEST_CASE("game: print the airstrike object records of object2.pak")
+{
+    if (!MCTestGame::Available())
+    {
+        return;
+    }
+
+    MCTestGame::OpenFastFiles();
+    MCPacketFile objects;
+    REQUIRE_EQ(objects.Open(GamePath(ObjectPath, "object2", ".pak")), 0);
+
+    for (const int32_t type : {249, 248, 250, 508, 507, 509})
+    {
+        if (objects.SeekPacket(type) != 0)
+        {
+            std::cout << "  object " << type << ": no packet\n";
+            continue;
+        }
+
+        std::vector<uint8_t> bytes(static_cast<size_t>(objects.GetPacketSize()));
+        objects.Read(bytes);
+        std::cout << "  ===== object " << type << " (" << bytes.size() << " bytes)\n"
+                  << std::string(bytes.begin(), bytes.end()) << "\n";
+    }
 }

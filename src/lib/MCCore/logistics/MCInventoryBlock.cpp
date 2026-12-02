@@ -113,6 +113,15 @@ auto MCInventoryBlock::SalePrice(int32_t value) -> int32_t
 
 auto MCInventoryBlock::BumpDeploySlots(bool vehicle) -> void
 {
+    // In a co-op campaign the force list is sorted by identity, so the unit that joined it is not at the front; the
+    // reorder that moved it in (MCLogistics::ReorderMechs/ReorderVehicles) has already pointed every drop slot at its
+    // unit's new index.
+    if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        multiplayer != nullptr && multiplayer->CooperativeCampaign)
+    {
+        return;
+    }
+
     for (auto& lance : GlobalLog()->DeploySlots)
     {
         for (auto& slot : lance)

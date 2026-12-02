@@ -33,6 +33,36 @@ extern int32_t MechSalvageChance;
 extern float MoveMarginOfError[2];
 /// <summary>Attack modifiers by rank and chassis; [r][1..4] are WeaponFireModifiers[7 + 4r..] (loadMoverGameSystem).</summary>
 extern float RankVersusChassisCombatModifier[4][5];
+
+/// <summary>
+/// Port (co-op campaign): true applies <see cref="CampaignRankChassisCombatModifier"/> (harsher penalties for an
+/// untrained pilot in a heavy chassis) to the players' mechs and pilot-required vehicles; false gives them the
+/// original <see cref="RankVersusChassisCombatModifier"/> values from gamesys.fit (the roll-back: change this one
+/// constant). Enemy units and every other game mode always use the original values.
+/// </summary>
+inline constexpr bool CampaignHarshPilotPenalties = true;
+/// <summary>
+/// Port (co-op campaign): attack modifiers by pilot rank (lowest first) and weight class (none, light, medium,
+/// heavy, assault), in percentage points of the chance to hit. The lowest rank loses 10 in a medium, 25 in a heavy
+/// and 40 in an assault chassis, the second rank 10 in a heavy and 25 in an assault; the third and highest ranks
+/// and the bonuses are as the original.
+/// </summary>
+extern const float CampaignRankChassisCombatModifier[4][5];
+
+/// <summary>
+/// The co-op campaign's weight class of a tonnage, numbered as <see cref="MCMechClass"/> and matching the Logistics
+/// screens: 1 light (under 40, so a 35 ton unit is light), 2 medium (under 60, so 55 tons is medium), 3 heavy (under 80,
+/// so 75 tons is heavy), 4 assault (80 and up). Enemy mechs and every other mode keep <c>GetMechClass</c>'s original
+/// boundaries (35, 55 and 75).
+/// </summary>
+int32_t WeightClassOfTonnage(float tonnage);
+
+/// <summary>
+/// The attack modifier of a pilot of <paramref name="rank"/> (0 lowest to 3) in a chassis of <paramref name="weightClass"/>
+/// (<see cref="WeightClassOfTonnage"/>). <paramref name="campaignRules"/> selects the co-op campaign table (while
+/// <see cref="CampaignHarshPilotPenalties"/> is set); otherwise it is the original table. 0 for an unknown rank or class.
+/// </summary>
+float PilotChassisModifier(int32_t rank, int32_t weightClass, bool campaignRules);
 /// <summary>The body location a hit on each hit section lands on.</summary>
 extern int32_t MechHitSectionTable[5];
 /// <summary>Each armor location's body location (the rear torso ones map to their torso).</summary>

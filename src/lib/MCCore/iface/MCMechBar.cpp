@@ -156,6 +156,30 @@ auto MCMechBar::AddButton(MCGuiOwned<MCFriendlyMechIcon> button) -> bool
     return true;
 }
 
+auto MCMechBar::RemoveButton(int32_t partId) -> bool
+{
+    const auto found = std::ranges::find_if(Buttons, [partId](const std::shared_ptr<MCFriendlyMechIcon>& button)
+                                            { return button->PartId == partId; });
+
+    if (found == Buttons.end())
+    {
+        return false;
+    }
+
+    if (HighlightId == partId)
+    {
+        HighlightId = -1;
+    }
+
+    if (VideoId == partId)
+    {
+        VideoId = -1;
+    }
+
+    Buttons.erase(found);
+    return true;
+}
+
 auto MCMechBar::GetButton(size_t index) const -> std::shared_ptr<MCFriendlyMechIcon>
 {
     return index < Buttons.size() ? Buttons[index] : nullptr;

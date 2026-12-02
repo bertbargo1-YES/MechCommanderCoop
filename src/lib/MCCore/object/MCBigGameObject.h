@@ -109,6 +109,7 @@ public:
     void SetExplRad(float newRadius) override { ExplRadius = newRadius; }
     float GetExplDmg() override { return ExplDamage; }
     void AddSalvage(uint8_t itemId, uint8_t numItems) override { Salvage.push_back({itemId, numItems}); }
+    void ClearSalvage() override { Salvage.clear(); }
     std::span<const MCSalvageItem> GetSalvage() override { return Salvage; }
     int32_t GetWindowsVisible() override { return WindowsVisible; }
     int32_t GetCurCV() override { return CurCV; }

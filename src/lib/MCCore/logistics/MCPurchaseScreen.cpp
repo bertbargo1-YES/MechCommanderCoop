@@ -156,6 +156,8 @@ auto MCPurchaseScreen::Click(int32_t xPos, int32_t yPos) -> void
     auto inside = [xPos, yPos](int32_t top, int32_t bottom, int32_t left, int32_t right)
     { return Inside(xPos, yPos, left, top, right, bottom); };
 
+    GlobalLog()->LogTabClick(xPos, yPos);
+
     if (inside(0x46, 0x57, 2, 0xd1))
     {
         GlobalLog()->SetUpRepairScreen(true);
@@ -172,7 +174,7 @@ auto MCPurchaseScreen::Click(int32_t xPos, int32_t yPos) -> void
     {
         if (MultiPlayer() != nullptr)
         {
-            CheckExit();
+            GlobalLog()->OpenMainMenuFromLogistics();
             return;
         }
 

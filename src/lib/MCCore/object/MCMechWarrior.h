@@ -26,6 +26,44 @@ inline constexpr int32_t SkillJumping = 1;
 inline constexpr int32_t SkillSensors = 2;
 inline constexpr int32_t SkillGunnery = 3;
 
+/// <summary>
+/// The chance, in percent, that the campaign pilot of a destroyed company vehicle dies (otherwise the pilot survives
+/// and returns to the roster). Survival is binary: no injuries, no recovery, no rescue. Easy to adjust here.
+/// </summary>
+inline constexpr int32_t CampaignVehiclePilotDeathPercent = 40;
+
+/// <summary>
+/// The extra ammunition, in percent, a pilot-required company vehicle carries (they are less survivable than
+/// mechs). Applies to vehicles with a campaign pilot only; enemy, scripted and exempt crews load as before.
+/// </summary>
+inline constexpr int32_t CampaignVehicleAmmoBonusPercent = 30;
+
+/// <summary>An ammunition count with <paramref name="percent"/> more, rounded up (an empty bin stays empty).</summary>
+inline constexpr int32_t AmmoWithBonus(int32_t amount, int32_t percent)
+{
+    return amount <= 0 ? amount : (amount * (100 + percent) + 99) / 100;
+}
+
+/// <summary>
+/// The faster fire, in percent, of a pilot-required company vehicle: each weapon recycles in that much less time
+/// (a 15 percent faster rate is a recycle time divided by 1.15). Vehicles with a campaign pilot only. Deliberately
+/// modest: the vehicles are a sidearm to the mechs, not a replacement for them. Lowered from 20 to 15 after run P: the
+/// Condor's large pulse laser fired very quickly for a cheap tank (the user's value).
+/// </summary>
+inline constexpr int32_t CampaignVehicleFireRatePercent = 15;
+
+/// <summary>A weapon's recycle time at a fire rate <paramref name="percent"/> higher.</summary>
+inline constexpr float RecycleWithFireRate(float recycleTime, int32_t percent)
+{
+    return recycleTime * 100.0f / static_cast<float>(100 + percent);
+}
+
+/// <summary>Whether a roll of 0-99 is a death for a destroyed vehicle's campaign pilot.</summary>
+inline constexpr bool CampaignVehiclePilotDies(int32_t roll)
+{
+    return roll < CampaignVehiclePilotDeathPercent;
+}
+
 /// <summary>Which of the pilot's three order slots is current (<see cref="MCMechWarrior::OrderState"/>). Names are
 /// MechCommander 2's.</summary>
 enum class MCOrderState : int8_t

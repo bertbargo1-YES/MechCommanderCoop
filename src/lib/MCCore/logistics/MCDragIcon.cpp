@@ -1,14 +1,44 @@
 #include "stdafx.h"
 #include "logistics/MCDragIcon.h"
+#include "gui/MCGuiSystem.h"
 #include "gui/MCHardwareCursor.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCLogistics.h"
+#include "network/MCMultiPlayer.h"
 #include "vfx/MCVfxFunctions.h"
+
+namespace
+{
+    /// <summary>Port (co-op diagnostic): writes a drag line, in a co-op campaign only.</summary>
+    void LogDrag(std::string_view event)
+    {
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        const std::shared_ptr<MCLogistics> logistics = GlobalLog();
+
+        if (multiplayer == nullptr || !multiplayer->CooperativeCampaign || logistics == nullptr)
+        {
+            return;
+        }
+
+        LogCooperativeCampaignDiagnostic(std::format("MCLogistics: drag {} screen={} grabbed={}", event,
+                                                     MCLogisticsStateName(logistics->LogisticsState),
+                                                     GuiSystem().GrabbedObject() != nullptr));
+    }
+} // namespace
 
 auto MCDragIcon::Display() -> void
 {
     if (IsShowing() == 0)
     {
         return;
+    }
+
+    // Port (co-op diagnostic): an icon on show with nothing holding the grab is a drag no row can put down (looked for
+    // since icons stuck to the cursor on host and guest, 2026-11-22; cause not known). Said once per icon.
+    if (!LeftBehindLogged && GuiSystem().GrabbedObject() == nullptr)
+    {
+        LeftBehindLogged = true;
+        LogDrag("left behind: the icon is on show and no row holds the grab");
     }
 
     // Port fix: with the system cursor, the icon rides on the cursor instead of being drawn into the frame, so
@@ -63,6 +93,7 @@ auto MCDragIcon::DrawFrom(MCLogPort& surface, int32_t xPos, int32_t yPos,
 auto MCDragIcon::Create() -> std::shared_ptr<MCDragIcon>
 {
     GlobalLog()->DragIcon = MCMakeGui<MCDragIcon>();
+    LogDrag("picked up");
     return GlobalLog()->DragIcon;
 }
 
@@ -73,5 +104,29 @@ auto MCDragIcon::Current() -> std::shared_ptr<MCDragIcon>
 
 auto MCDragIcon::Remove() -> void
 {
+    if (GlobalLog()->DragIcon != nullptr)
+    {
+        LogDrag("put down");
+    }
+
     GlobalLog()->DragIcon.reset();
+}
+
+auto MCLogReadOnlyRowIgnoredDragClick(const MCGuiObject& row, const MCGuiEvent& event, std::string_view rowKind,
+                                      std::string_view unit, uint32_t ownerId) -> void
+{
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    const std::shared_ptr<MCLogistics> logistics = GlobalLog();
+    const bool button = event.Type == MCGuiEventType::LeftButtonDown || event.Type == MCGuiEventType::RightButtonDown ||
+                        event.Type == MCGuiEventType::LeftButtonUp || event.Type == MCGuiEventType::RightButtonUp;
+
+    if (!button || multiplayer == nullptr || !multiplayer->CooperativeCampaign || logistics == nullptr ||
+        GuiSystem().GrabbedObject().get() != &row)
+    {
+        return;
+    }
+
+    LogCooperativeCampaignDiagnostic(std::format(
+        "MCLogistics: read-only {} row holds the grab and ignored event type={} unit={} owner={} dragIcon={}", rowKind,
+        event.Type, unit, ownerId, logistics->DragIcon != nullptr));
 }

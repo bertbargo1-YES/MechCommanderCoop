@@ -31,8 +31,8 @@ public:
     /// Sends <paramref name="order"/> for the movers with part ids <paramref name="moverParts"/> and the lances
     /// <paramref name="groups"/> to the server (a multiplayer client's orders go there).
     /// </summary>
-    virtual void SendToServer(MCTacticalOrder& order, bool queued, std::span<int32_t> moverParts,
-                              std::span<const std::weak_ptr<MCMoverGroup>> groups, bool fromGroup) = 0;
+    virtual void SendToServer(MCTacticalOrder& order, bool sortMovers, std::span<int32_t> moverParts,
+                              std::span<const std::weak_ptr<MCMoverGroup>> groups, bool queuePlayerOrder) = 0;
 };
 
 /// <summary>The game's sink: the movers and lances take the orders, the network sends them.</summary>

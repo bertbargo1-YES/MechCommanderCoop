@@ -1,9 +1,11 @@
 #include "stdafx.h"
 #include "gui/MCGuiTimerManager.h"
+#include "gui/MCGuiGlobals.h"
 #include "gui/MCGuiInput.h"
 #include "gui/MCGuiSystem.h"
 #include "lib/MCFatal.h"
 #include "main/MCMissionGlobals.h"
+#include "network/MCMultiPlayer.h"
 
 MCGuiTimerManager::MCGuiTimerManager()
 {
@@ -182,8 +184,27 @@ auto MCGuiTimerManager::UnlockTimers() -> void
     }
 }
 
+auto MCGuiTimerManager::ShiftRealTimeTimers(uint32_t pauseStartMs, uint32_t pausedMs) -> void
+{
+    for (const std::shared_ptr<MCGuiTimer>& timer : _Timers)
+    {
+        // Signed difference: the millisecond counter wraps.
+        if (!timer->UseScenarioTime && static_cast<int32_t>(timer->LastTime - pauseStartMs) <= 0)
+        {
+            timer->LastTime += pausedMs;
+        }
+    }
+}
+
 auto MCGuiTimerManager::RunTimers() -> void
 {
+    // A multiplayer pause stops the real-time timers (mission script timers among them); they are moved on when the
+    // game resumes. Single player's pause is left as it was.
+    if (GamePaused && MultiPlayer() != nullptr)
+    {
+        return;
+    }
+
     const uint32_t now = MCPort::Milliseconds();
     int32_t count = NumTimers();
 

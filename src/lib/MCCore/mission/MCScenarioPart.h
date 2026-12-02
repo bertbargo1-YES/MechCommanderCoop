@@ -43,6 +43,8 @@ struct MCPart
     char MyIcon = 0;
     /// <summary><c>ControlType</c>.</summary>
     uint32_t ControlType = 0;
+    /// <summary><c>PlayerPart</c>: a part reserved for a human player's multiplayer force.</summary>
+    bool PlayerPart = false;
     /// <summary><c>ControlDataType</c>.</summary>
     uint32_t ControlDataType = 0;
     /// <summary><c>ObjectProfile</c>: the profile FIT, or <c>NONE</c>.</summary>

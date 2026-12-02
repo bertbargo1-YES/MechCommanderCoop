@@ -12,6 +12,10 @@
 #include "logistics/MCCompPurchaseBlock.h"
 #include "logistics/MCUnitLimits.h"
 #include "logistics/MCPurProfile.h"
+#include "logistics/MCTicker.h"
+#include "main/MCCoopDiagnostics.h"
+#include "main/MCLogistics.h"
+#include "network/MCMultiPlayer.h"
 #include "main/MCGameStrings.h"
 #include "vfx/MCVfxFunctions.h"
 
@@ -240,6 +244,26 @@ auto MCPurchaseDlg::Deactivate(int32_t dialogResult) -> void
     GuiSystem().RemoveTimer(*this, RepeatTimer);
     GuiSystem().Release();
     ShowGuiWindow(false);
+
+    // Port fix (co-op): a buy the shared wallet no longer covers is a cancel (see MCPurchaseStillCovered).
+    if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        dialogResult != 0 &&
+        !MCPurchaseStillCovered(multiplayer != nullptr && multiplayer->CooperativeCampaign, PurchaseType, UnitCost,
+                                Quantity, ResourcePoints))
+    {
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCLogistics: purchase cancelled at OK: the wallet changed while the box was open purchaseType={} item={} "
+            "unitCost={} quantity={} wallet={}",
+            PurchaseType, Title, UnitCost, Quantity, ResourcePoints));
+        PlayLogSound(RefusedSample);
+
+        if (GlobalLog() != nullptr && GlobalLog()->Ticker != nullptr)
+        {
+            GlobalLog()->Ticker->SetString("The shared wallet changed and no longer covers that. Nothing was bought.");
+        }
+
+        dialogResult = 0;
+    }
 
     if (PurchaseCallback)
     {

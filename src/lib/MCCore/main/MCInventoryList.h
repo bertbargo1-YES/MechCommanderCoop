@@ -65,6 +65,48 @@ struct MCLogInventoryItem : std::enable_shared_from_this<MCLogInventoryItem>
     MCGuiOwned<MCCompInventoryBlock> InventoryBlock;
 };
 
+/// <summary>
+/// How many copies of one component a unit's refit takes out of the shared co-op stock (negative: gives back), from the
+/// unit's copies and damaged copies before and after. The stock holds undamaged copies only, as the repair screen
+/// keeps it: mounting takes one, an undamaged copy dragged off comes back, a damaged copy dragged off is thrown away
+/// (or moves to another unit still damaged).
+/// </summary>
+/// <remarks>
+/// A weapon or equipment (<paramref name="repairTakesStock"/>) repaired in place takes a copy too: the Mech Bay's
+/// Repair Items replaces each damaged copy with one from the stock (<c>MCMechRepairBlock::RepairItems</c>). For those
+/// the stock moves by the change in undamaged copies, which gives the same answer as the rules above and charges a
+/// repair. Until 2026-11-21 a repair was counted as free here, so the machine that repaired was one copy short of the
+/// others until the next mission's load (in play: part 16 on the guest's Mad Cat, part 13 on the host's units).
+/// Other parts (the engine, internals) are repaired without the stock.
+/// </remarks>
+constexpr int32_t MCCoopStockDelta(int32_t oldCopies, int32_t newCopies, int32_t oldDamaged, int32_t newDamaged,
+                                   bool repairTakesStock = false)
+{
+    if (repairTakesStock)
+    {
+        return (newCopies - newDamaged) - (oldCopies - oldDamaged);
+    }
+
+    const int32_t copies = newCopies - oldCopies;
+    const int32_t damaged = newDamaged - oldDamaged;
+
+    if (copies > 0)
+    {
+        // Copies gained: the ones that arrived damaged came from another unit, not from the stock.
+        const int32_t fromStock = copies - (damaged > 0 ? damaged : 0);
+        return fromStock > 0 ? fromStock : 0;
+    }
+
+    if (copies < 0)
+    {
+        // Copies lost: the damaged ones among them did not go back to the stock.
+        const int32_t toStock = -copies - (damaged < 0 ? -damaged : 0);
+        return toStock > 0 ? -toStock : 0;
+    }
+
+    return 0;
+}
+
 /// <summary>A list of components, from the highest master id down, each with its copies.</summary>
 /// <remarks>Original source: <c>logistics.cpp</c> (<c>InventoryList</c>).</remarks>
 class MCInventoryList

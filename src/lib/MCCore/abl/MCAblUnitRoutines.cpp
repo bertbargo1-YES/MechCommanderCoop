@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include <unordered_map>
 #include "abl/MCAblRoutineList.h"
 #include "abl/MCAblDebugger.h"
 #include "ai/MCMoveSystem.h"
@@ -9,6 +10,7 @@
 #include "lib/MCFile.h"
 #include "lib/MCFrameOfRef.h"
 #include "lib/MCVector2D.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCMissionGlobals.h"
 #include "mission/MCScenario.h"
 #include "network/MCMultiPlayer.h"
@@ -377,6 +379,25 @@ auto ExecHbSelectContact(MCAblRuntime& abl) -> MCAblTypeId
         else
         {
             abl.Top().Integer = 1;
+
+            // Diagnostic: a failed selectContact leaves the brain with no contact, so it cannot order an attack.
+            // Logged for co-op campaign missions, first time per brain and then every 500th.
+            const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+            if (multiplayer != nullptr && multiplayer->CooperativeCampaign)
+            {
+                static std::unordered_map<int32_t, int32_t> failures;
+                const int32_t seen = ++failures[abl.Brain.Object()->PartId];
+                if (seen == 1 || seen % 500 == 0)
+                {
+                    LogCooperativeCampaignDiagnostic(std::format(
+                        "MCMP_IDMAP;event=select_contact_failed;mission={};brain_part={};brain_commander={};"
+                        "brain_alignment={};contact_part={};resolved={};contact_type={};count={}",
+                        Scenario() != nullptr ? Scenario()->ScenarioScript : "<none>", abl.Brain.Object()->PartId,
+                        abl.Brain.Object()->GetCommanderId(), abl.Brain.Object()->GetAlignment(), partId,
+                        contact != nullptr,
+                        contact != nullptr ? abl.Brain.Object()->GetTeam()->GetContactType(*contact) : -1, seen));
+                }
+            }
         }
     }
 

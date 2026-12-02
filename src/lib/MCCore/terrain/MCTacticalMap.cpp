@@ -12,6 +12,7 @@
 #include "lib/MCFatal.h"
 #include "lib/MCFile.h"
 #include "main/MCGamePaths.h"
+#include "main/MCCoopDiagnostics.h"
 #include "logistics/MCPreferencesMenu.h"
 #include "terrain/MCMapBlockManager.h"
 #include "main/MCMissionGlobals.h"
@@ -695,7 +696,14 @@ auto MCTacticalMap::Init(int32_t xPos, int32_t yPos) -> int32_t
     }
     else
     {
-        _OwnedSalvageBackground = LoadBackground("mfdswn01.tga", "Error reading salvage MFD background");
+        // Port (co-op): mfdswn01.tga is the chat's page, with no scroll arrows or track. A co-op campaign's salvage tab
+        // lists the salvage, as single player's does, and drawn on the chat's page its scroll thumb hung in an empty
+        // column (user, 2026-11-15). It takes the mission page's picture (arrows and track), as single player does.
+        if (!MultiPlayer()->CooperativeCampaign)
+        {
+            _OwnedSalvageBackground = LoadBackground("mfdswn01.tga", "Error reading salvage MFD background");
+        }
+
         ChatWindow = MCMakeGui<MCGuiChatWindow>();
         result = ChatWindow->Init(6, 0x22, 0x82, 0x99, {});
         AddChild(ChatWindow);
@@ -722,7 +730,10 @@ auto MCTacticalMap::Init(int32_t xPos, int32_t yPos) -> int32_t
     else
     {
         const int32_t blinkerTop = TabStrip->Bottom() - 0x3a;
-        TabStrip->SetBackground("mfdmts03.tga");
+
+        // Port: a cooperative campaign mission has no chat page (its bottom tab is the salvage list), so it starts
+        // with the campaign's tab strip, as ShowPage gives it on every later page switch.
+        TabStrip->SetBackground(MultiPlayer()->CooperativeCampaign ? "mfdmts01.tga" : "mfdmts03.tga");
 
         ChatBlinkerOff = MCMakeGui<MCGuiObject>();
         ChatBlinkerOff->SetDrawsLive();
@@ -1244,6 +1255,22 @@ auto MCTacticalMap::HandleEvent(MCGuiEvent& event) -> void
             break;
         }
 
+        case EventRightDown:
+        {
+            // Port (co-op): Shift+right-click on the map pings that point on every player's map for ten seconds
+            // (user, 2026-11-20). The original did nothing with a right-click here.
+            const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+            if (event.ShiftKey != 0 && DisplayType == MCTacmapPage::Map && PtInRect(MapRect, local) != 0 &&
+                multiplayer != nullptr && multiplayer->CooperativeCampaign && Scenario() != nullptr && Turn > 0)
+            {
+                MCVector3D target(static_cast<float>(local.x), static_cast<float>(local.y), 0.0f);
+                TacMapToWorld(target, true);
+                Pings.Add(target.X, target.Y, MCPort::Milliseconds());
+                multiplayer->SendCampaignMapPing(target.X, target.Y);
+            }
+            break;
+        }
+
         case EventLeftUp:
         {
             if (DisplayType == MCTacmapPage::Map && MapDragging)
@@ -1439,7 +1466,8 @@ auto MCTacticalMap::Display() -> void
             }
             case MCTacmapPage::Salvage:
             {
-                if (MultiPlayer() == nullptr && MCPort::Milliseconds() > LastRefreshTime + 500)
+                if ((MultiPlayer() == nullptr || MultiPlayer()->CooperativeCampaign) &&
+                    MCPort::Milliseconds() > LastRefreshTime + 500)
                 {
                     LastRefreshTime = MCPort::Milliseconds();
                     UpdateSalvage();
@@ -1673,6 +1701,15 @@ auto MCTacticalMap::TacMapToWorld(MCVector3D& pos, bool scrolled) const -> void
 auto MCTacticalMap::SetDisplayType(MCTacmapPage type) -> void
 {
     DisplayType = type;
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    const bool standardMultiplayer = multiplayer != nullptr && !multiplayer->CooperativeCampaign;
+
+    if (multiplayer != nullptr)
+    {
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCTacticalMap: page switch requested page={} cooperativeCampaign={}", static_cast<int32_t>(type),
+            multiplayer->CooperativeCampaign));
+    }
 
     // Hide every page's parts, then show the new page's.
     SalvageText->ShowGuiWindow(false);
@@ -1712,7 +1749,7 @@ auto MCTacticalMap::SetDisplayType(MCTacmapPage type) -> void
                 TabBottom->SetBackground("mfdmts02.tga");
             }
 
-            TabStrip->SetBackground(MultiPlayer() == nullptr ? "mfdmts01.tga" : "mfdmts03.tga");
+            TabStrip->SetBackground(standardMultiplayer ? "mfdmts03.tga" : "mfdmts01.tga");
             TabHighlighted = false;
             // (The original copied the page's background into the MFD's picture here; draw shows it each frame.)
 
@@ -1737,7 +1774,7 @@ auto MCTacticalMap::SetDisplayType(MCTacmapPage type) -> void
                 TabBottom->SetBackground("mfddts02.tga");
             }
 
-            TabStrip->SetBackground(MultiPlayer() == nullptr ? "mfddts01.tga" : "mfddts03.tga");
+            TabStrip->SetBackground(standardMultiplayer ? "mfddts03.tga" : "mfddts01.tga");
             TabHighlighted = false;
 
             // (The original wiped the picture without a unit, and copied the page's background; draw does both.)
@@ -1762,7 +1799,7 @@ auto MCTacticalMap::SetDisplayType(MCTacmapPage type) -> void
                 TabBottom->SetBackground("mfdbts02.tga");
             }
 
-            TabStrip->SetBackground(MultiPlayer() == nullptr ? "mfdbts01.tga" : "mfdbts03.tga");
+            TabStrip->SetBackground(standardMultiplayer ? "mfdbts03.tga" : "mfdbts01.tga");
             TabHighlighted = false;
             InfoText->MoveTo(5, 0x22, false);
             InfoText->Resize(0x76, 0xb8);
@@ -1776,10 +1813,10 @@ auto MCTacticalMap::SetDisplayType(MCTacmapPage type) -> void
         case MCTacmapPage::Salvage:
         {
             TabBottom->SetBackground("mfdsts02.tga");
-            TabStrip->SetBackground(MultiPlayer() == nullptr ? "mfdsts01.tga" : "mfdsts03.tga");
+            TabStrip->SetBackground(standardMultiplayer ? "mfdsts03.tga" : "mfdsts01.tga");
             TabHighlighted = true;
 
-            if (MultiPlayer() == nullptr)
+            if (!standardMultiplayer)
             {
                 SalvageText->ShowGuiWindow(true);
                 RefreshSalvageList();
@@ -1917,6 +1954,15 @@ auto MCTacticalMap::RemoveSalvage(const MCGameObject& obj, int refresh) -> int
 
 auto MCTacticalMap::UpdateSalvage() -> void
 {
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    if (multiplayer != nullptr && multiplayer->CooperativeCampaign && !multiplayer->IsHost)
+    {
+        // The host owns salvage eligibility. A guest's local mover status may still mark a host-salvaged mech destroyed;
+        // only an explicit host update may remove that salvage pin.
+        RefreshSalvageList();
+        return;
+    }
+
     // Drop destroyed units.
     Salvage.RemoveIf([](const std::shared_ptr<MCGameObject>& obj)
                      { return obj != nullptr && IsMoverClass(obj->ObjectClass) && obj->IsDestroyed() != 0; });
@@ -2007,6 +2053,14 @@ auto MCTacticalMap::SetID(int32_t partId) -> void
             {
                 InfoPorts[static_cast<size_t>(seat)]->Init(vehicle->Passengers[seat].lock()->Picture.data());
             }
+        }
+
+        // A campaign pilot's picture, for the pilot card above the vehicle (picture 0, which no passenger of such a
+        // vehicle takes: they are tanks with no seats).
+        if (vehicle->HasCampaignPilot && vehicle->GetPilot() != nullptr && !vehicle->GetPilot()->Picture.empty() &&
+            vehicle->Passengers[0].lock() == nullptr)
+        {
+            InfoPorts[0]->Init(vehicle->GetPilot()->Picture.data());
         }
 
         const auto icon = obj->GetObjectType()->IconNumber;
@@ -2120,6 +2174,11 @@ auto MCTacticalMap::ToggleZoom() -> void
 
 auto MCTacticalMap::HandleChatMessage(uint32_t fromID, std::span<const uint8_t> message) -> void
 {
+    if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+    {
+        return;
+    }
+
     ChatWindow->HandleNetworkMessage(fromID, message);
 
     if (IsHidden() != 0 || DisplayType != MCTacmapPage::Salvage)

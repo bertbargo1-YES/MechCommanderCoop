@@ -288,6 +288,35 @@ auto ParseCommandLine(std::string_view commandLine) -> void
                 }
             }
         }
+        else if (MCIEquals(word, "-coop-campaign"))
+        {
+            // The host names a local campaign save and scenario FIT; every peer must have matching files.
+            if (i + 2 < words.size())
+            {
+                GameConfiguration.Active = true;
+                GameConfiguration.Cooperative = true;
+                GameConfiguration.CooperativeCampaign = true;
+                GameConfiguration.Mission = words[++i];
+                GameConfiguration.CampaignScenario = words[++i];
+            }
+        }
+        else if (MCIEquals(word, "-coop"))
+        {
+            // A configured co-op match puts every named player on team 1; the mission's opposing force is AI.
+            GameConfiguration.Active = true;
+            GameConfiguration.Cooperative = true;
+        }
+        else if (MCIEquals(word, "-unit-owner"))
+        {
+            // Port: a campaign co-op host can override round-robin force ownership by zero-based force index and name.
+            if (i + 2 < words.size())
+            {
+                MPCampaignUnitOwnerRequest owner;
+                owner.UnitIndex = static_cast<uint32_t>(std::atoi(words[++i].c_str()));
+                owner.PlayerName = words[++i];
+                GameConfiguration.CampaignUnitOwnerRequests.push_back(std::move(owner));
+            }
+        }
         else if (MCIEquals(word, "-matchmap"))
         {
             // Port: "-matchmap <mpk name>" with -team1rp/-team2rp (per player), -team1tech/-team2tech (is|clan) and
@@ -316,6 +345,15 @@ auto ParseCommandLine(std::string_view commandLine) -> void
                 const int32_t points = std::max(std::atoi(words[i + 1].c_str()), 0);
                 (MCIEquals(word, "-team1rp") ? GameConfiguration.Team1RpPerPlayer
                                              : GameConfiguration.Team2RpPerPlayer) = points;
+                i++;
+            }
+        }
+        else if (MCIEquals(word, "-maxtonnage"))
+        {
+            // Port (test option): the co-op campaign's shared drop weight in tons, on every client.
+            if (hasArgument)
+            {
+                GameConfiguration.CampaignMaxTonnage = std::max(std::atoi(words[i + 1].c_str()), 0);
                 i++;
             }
         }
@@ -408,6 +446,25 @@ auto ParseCommandLine(std::string_view commandLine) -> void
         {
             // Port: "-debug" lets Enter open the debug console in a single-player mission (MCGuiConsole).
             DebugOn = true;
+        }
+        else if (MCIEquals(word, "-coop-test-commands"))
+        {
+            // Port: "-coop-test-commands" lets the host of a cooperative campaign use the mission test commands
+            // (reveal the map, destroy a cockpit, kill a target). The launchers given to players do not pass it.
+            CooperativeTestCommandsOn = true;
+        }
+        else if (MCIEquals(word, "-coop-base-dropzones"))
+        {
+            // Port: "-coop-base-dropzones" (the host launcher's choice): a cooperative campaign offers only each
+            // mission's single-player drop slots, at its own zones, first come, first served. The host tells the
+            // guests.
+            CooperativeBaseDropZonesOn = true;
+        }
+        else if (MCIEquals(word, "-coop-enemy-player-strikes"))
+        {
+            // Port: "-coop-enemy-player-strikes" (the host launcher's choice): the mission's own Clan airstrikes come
+            // as the players' artillery in a cooperative campaign.
+            CooperativeEnemyPlayerStrikesOn = true;
         }
         else if (MCIEquals(word, "-novsync"))
         {

@@ -1,13 +1,16 @@
 #include "stdafx.h"
 #include "main/MCLogMech.h"
 #include "logistics/MCBriefingBox.h"
+#include "logistics/MCLogRows.h"
 #include "logistics/MCMechBriefBlock.h"
 #include "logistics/MCMechInventoryBlock.h"
 #include "logistics/MCMechRepairBlock.h"
 #include "logistics/MCPurProfile.h"
 #include "main/MCLogistics.h"
 #include "main/MCLogisticsShared.h"
+#include "network/MCMultiPlayer.h"
 #include "object/MCBattleMech.h"
+#include "object/MCMechGameSystem.h"
 
 MCLogPart::MCLogPart() = default;
 
@@ -35,6 +38,16 @@ auto MCLogMech::CalcPilotModifier() -> int32_t
     {
         PilotModifier = 0;
         return 0;
+    }
+
+    // Co-op campaign: the gauge shows the attack modifier the pilot really gets against this chassis (the campaign's
+    // table of pilot rank against weight class), a bonus as well as a penalty, so it is true to the fight.
+    if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        multiplayer != nullptr && multiplayer->CooperativeCampaign)
+    {
+        PilotModifier = static_cast<int32_t>(PilotChassisModifier(warrior->Rank, WeightClassOfTonnage(CurTonnage), true) *
+                                             static_cast<float>(BattleRatingPerHitPoint));
+        return PilotModifier;
     }
 
     // A pilot ranked below the mech's weight class costs 0x400 a step; a better one gives nothing.

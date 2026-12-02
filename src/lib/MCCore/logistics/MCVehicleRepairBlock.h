@@ -50,6 +50,18 @@ private:
     /// <summary>Port: the panel into <paramref name="port"/> with its top at <paramref name="top"/>.</summary>
     void PaintRow(MCLogPort& port, int32_t top, bool briefing, bool framed);
 
+    /// <summary>
+    /// Draws the assigned campaign pilot into the pilot panel of a pilot-required vehicle's row, where a mech's row has
+    /// it (portrait, callsign, rank, the four skill bars and one pip per point of health). Nothing without a pilot.
+    /// </summary>
+    void PaintPilot(MCLogPort& port, int32_t top) const;
+
     /// <summary>The vehicle dropped on the inventory: it leaves the force.</summary>
     void LeaveForce() const;
+
+    /// <summary>
+    /// The Repair All button of a co-op campaign vehicle (a mech's button): restores the internal structure, then the
+    /// armor, as far as the shared resource points go, and synchronizes the vehicle's profile and the wallet.
+    /// </summary>
+    void RepairAll();
 };

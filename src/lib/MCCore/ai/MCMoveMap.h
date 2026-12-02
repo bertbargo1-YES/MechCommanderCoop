@@ -10,6 +10,35 @@ class MCScenarioMap;
 struct MCMapTile;
 class MCObjectList;
 
+/// <summary>Whose found mines a mover plans its paths around.</summary>
+enum class MCMineKnowledge : uint8_t
+{
+    /// <summary>Its side's: the counts in the tiles' overlay (the original's rule).</summary>
+    Side,
+    /// <summary>Its lance's only (<see cref="MCLanceMineKnowledge"/>).</summary>
+    Lance,
+};
+
+/// <summary>
+/// Whose found mines a mover plans its paths around; <paramref name="onPlayersSide"/> says whether it has the alignment
+/// of the players' (home) team.
+/// </summary>
+/// <remarks>
+/// A side learns of mines when one of its movers sets one off: the tiles around get a "known mines" count that raises
+/// their path cost (twofold to eightfold), so later paths go around the field unless there is no other way, and the
+/// tiles whose mines are spent draw the path. That knowledge is the whole side's and lasts the mission, so units that
+/// arrive later from elsewhere already avoid the place. In a co-op campaign the enemy keeps it per lance instead: the
+/// user wants the mines the players lay to catch the enemy ("they're supposed to wander through them", 2026-11-12),
+/// and chose "only the hit unit's own lance avoids that spot; units arriving from elsewhere know nothing"
+/// (2026-11-13). The players' side, and both sides elsewhere, keep the original's rule.
+/// The first version of this took the alignment and kept the rule for -1, read as the Inner Sphere. -1 is the Clan (a
+/// part's TeamId 1; the host log shows commander 4, team_id 1, alignment -1), so it had the sides the wrong way round.
+/// </remarks>
+constexpr MCMineKnowledge MCMineKnowledgeFor(bool cooperativeCampaign, bool onPlayersSide)
+{
+    return !cooperativeCampaign || onPlayersSide ? MCMineKnowledge::Side : MCMineKnowledge::Lance;
+}
+
 /// <summary>One cell of a <see cref="MCMoveMap"/>.</summary>
 /// <remarks>The original name isn't known (MC2: MoveMapNode).</remarks>
 struct MCMoveMapNode
@@ -203,6 +232,9 @@ private:
     std::shared_ptr<MCPriorityQueue> _OpenList;
     /// <summary>MarkGoalCells's per cell "free" state of the goal door (a function static in MCX).</summary>
     std::vector<bool> _DoorCellFree;
+    /// <summary>Port (co-op): whether the mover of the current search reads its side's known mines (set by SetUp;
+    /// see <see cref="MCMineKnowledgeFor"/>).</summary>
+    bool _SideWideMines = true;
 };
 
 /// <summary>

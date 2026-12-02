@@ -18,7 +18,10 @@
 #include "logistics/MCTicker.h"
 #include "logistics/MCUnitLimits.h"
 #include "main/MCGamePaths.h"
+#include "main/MCLogPart.h"
 #include "main/MCLogistics.h"
+#include "main/MCLogisticsShared.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCGameStrings.h"
 #include "mission/MCMission.h"
 #include "network/MCMultiPlayer.h"
@@ -29,6 +32,34 @@
 
 int32_t CurDeployTonnage = 0;
 int32_t MaxDeployTonnage = 0;
+
+int32_t CooperativeCampaignDropWeight(std::string_view missionName, int32_t authoredTons)
+{
+    // Missions whose authored limit is too small for a team of three: MIS0401 authors 15 tons (one light unit, so the
+    // guests would watch the host play it alone) and MCX0302 authors 70.
+    struct CoopDropWeight
+    {
+        std::string_view Mission;
+        int32_t Tons;
+    };
+    constexpr std::array<CoopDropWeight, 2> raisedMissions{{{"MIS0401", 50}, {"MCX0302", 75}}};
+
+    for (const CoopDropWeight& raised : raisedMissions)
+    {
+        const bool isRaisedMission = std::ranges::equal(
+            missionName, raised.Mission,
+            [](char left, char right) {
+                return std::tolower(static_cast<unsigned char>(left)) == std::tolower(static_cast<unsigned char>(right));
+            });
+
+        if (isRaisedMission)
+        {
+            return std::max(authoredTons, raised.Tons);
+        }
+    }
+
+    return authoredTons;
+}
 
 namespace
 {
@@ -54,9 +85,11 @@ namespace
     /// <summary>
     /// Marks drop zone <paramref name="zone"/> on the briefing map (whose tac map picture fills (0x159, 0x1a) ..
     /// (0x273, 0x134), rotated 45 degrees): a leader line from the zone's label at height <paramref name="lineY"/> to
-    /// a small cross at the zone. <paramref name="scale"/> is world units per map pixel.
+    /// a small cross at the zone. A co-op lance (<paramref name="coopLance"/> 0 or more) is its own numbered
+    /// coloured box instead, and has no leader line. <paramref name="scale"/> is world units per map pixel.
     /// </summary>
-    void DrawDropZoneMarker(const MCPane& pane, const MCLogistics::DropZonePosition& zone, float scale, int32_t lineY)
+    /// <summary>Where drop zone <paramref name="zone"/> is on the briefing map, in screen pixels.</summary>
+    std::pair<float, float> DropZoneScreenPoint(const MCLogistics::DropZonePosition& zone, float scale)
     {
         constexpr float r = 0.70710677f;
         const float x = zone.X;
@@ -64,26 +97,43 @@ namespace
         const auto diff = static_cast<float>(yR - static_cast<double>(x) * r);
         const double across = (static_cast<double>(x) * r + yR) / scale;
         const auto down = static_cast<float>(diff / scale);
-        const auto screenX = static_cast<float>(across + 490.0);
-        const auto screenY = static_cast<float>(141.0 - down + 31.0);
+        return {static_cast<float>(across + 490.0), static_cast<float>(141.0 - down + 31.0)};
+    }
 
-        const auto bend = static_cast<int32_t>((screenX - 351.0f) * 0.5f + 351.0f);
-        VfxLineDraw(pane, 0x157, lineY, bend, lineY, DropZoneColor);
+    void DrawDropZoneMarker(const MCPane& pane, const MCLogistics::DropZonePosition& zone, float scale, int32_t lineY,
+                            uint32_t color = DropZoneColor, int32_t coopLance = -1, MCCoopMapBadges::Spot badgeSpot = {})
+    {
+        const auto [screenX, screenY] = DropZoneScreenPoint(zone, scale);
         const auto pointX = static_cast<int32_t>(screenX);
         const auto pointY = static_cast<int32_t>(screenY);
-        VfxLineDraw(pane, bend, lineY, pointX, pointY, DropZoneColor);
-        VfxLineDraw(pane, static_cast<int32_t>(screenX - 2.0f), pointY, static_cast<int32_t>(screenX + 2.0f), pointY,
-                    DropZoneColor);
-        VfxLineDraw(pane, pointX, static_cast<int32_t>(screenY - 2.0f), pointX, static_cast<int32_t>(screenY + 2.0f),
-                    DropZoneColor);
-        const auto top = static_cast<int32_t>(screenY - 1.0f);
-        const auto left = static_cast<int32_t>(screenX - 1.0f);
-        AGPixelWrite(pane, left, top, DropZoneColor);
-        const auto right = static_cast<int32_t>(screenX + 1.0f);
-        AGPixelWrite(pane, right, top, DropZoneColor);
-        const auto bottom = static_cast<int32_t>(screenY + 1.0f);
-        AGPixelWrite(pane, right, bottom, DropZoneColor);
-        AGPixelWrite(pane, left, bottom, DropZoneColor);
+
+        if (coopLance >= 0)
+        {
+            // Co-op: the zone is the lance's numbered box in its colour, at the
+            // place MCCoopMapBadges::Place gave it so that no two boxes overlap. There is no leader line from the side
+            // of the screen, no star and no separate point box, which kept the map crowded.
+            DrawCooperativeLanceBadge(pane, badgeSpot.Left, badgeSpot.Top, pointX, pointY, coopLance);
+            return;
+        }
+
+        const auto bend = static_cast<int32_t>((screenX - 351.0f) * 0.5f + 351.0f);
+        VfxLineDraw(pane, 0x157, lineY, bend, lineY, color);
+        VfxLineDraw(pane, bend, lineY, pointX, pointY, color);
+        // The point's small star: a cross with a pixel at each diagonal.
+        constexpr float arm = 2.0f;
+        constexpr float diagonal = 1.0f;
+        VfxLineDraw(pane, static_cast<int32_t>(screenX - arm), pointY, static_cast<int32_t>(screenX + arm), pointY,
+                    color);
+        VfxLineDraw(pane, pointX, static_cast<int32_t>(screenY - arm), pointX, static_cast<int32_t>(screenY + arm),
+                    color);
+        const auto top = static_cast<int32_t>(screenY - diagonal);
+        const auto left = static_cast<int32_t>(screenX - diagonal);
+        AGPixelWrite(pane, left, top, color);
+        const auto right = static_cast<int32_t>(screenX + diagonal);
+        AGPixelWrite(pane, right, top, color);
+        const auto bottom = static_cast<int32_t>(screenY + diagonal);
+        AGPixelWrite(pane, right, bottom, color);
+        AGPixelWrite(pane, left, bottom, color);
     }
 
     /// <summary>
@@ -100,13 +150,23 @@ namespace
             {
                 std::shared_ptr<MCLogMech> mech;
                 GlobalLog()->ForceMechList->GetMechInfo(slot.Unit, mech);
-                tons = static_cast<int32_t>(static_cast<float>(tons) + mech->CurTonnage);
+
+                // Port fix: a slot whose unit left the force (a co-op teammate's change) counts nothing; the original
+                // read through the missing unit.
+                if (mech != nullptr)
+                {
+                    tons = static_cast<int32_t>(static_cast<float>(tons) + mech->CurTonnage);
+                }
             }
             else if (slot.Vehicle >= 0)
             {
                 std::shared_ptr<MCLogVehicle> vehicle;
                 GlobalLog()->ForceVehicleList->GetVehicleInfo(slot.Vehicle, vehicle);
-                tons = static_cast<int32_t>(static_cast<float>(tons) + vehicle->CurTonnage);
+
+                if (vehicle != nullptr)
+                {
+                    tons = static_cast<int32_t>(static_cast<float>(tons) + vehicle->CurTonnage);
+                }
             }
         }
 
@@ -213,8 +273,10 @@ auto MCBriefingScreen::DrawBackground() -> void
     const int32_t mapSide = blocksMapSide * verticesBlockSide;
     terrainFile.Close();
     MapPicture = std::make_shared<MCLogPort>();
-    // A map picture that can't be loaded is fatal.
-    MapPicture->Load(GamePath(TerrainPath, GlobalLog()->MissionFileName, ".log.tga"));
+    // A map picture that can't be loaded is fatal. In a co-op campaign the picture's own drop-zone flags ("F1" ..) are
+    // painted over: the briefing marks each player's drop point itself, and the two sets overlapped.
+    MapPicture->Load(GamePath(TerrainPath, GlobalLog()->MissionFileName, ".log.tga"),
+                     MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign);
 
     if (MultiPlayer() != nullptr)
     {
@@ -378,7 +440,19 @@ auto MCBriefingScreen::PaintLook(const MCPane& target) -> void
             art->CopyTo(target, 0xd6, top, true);
         }
 
-        const std::string text = std::to_string(LanceTons(lance));
+        int32_t displayTons = LanceTons(lance);
+        if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+        {
+            for (const MCDropSlot& slot : GlobalLog()->DropSlots[static_cast<size_t>(lance)])
+            {
+                if (const std::shared_ptr<MCLogPart> part = slot.Part.lock();
+                    part != nullptr && part->CommanderID != MultiPlayer()->CheckInId)
+                {
+                    displayTons += static_cast<int32_t>(part->CurTonnage);
+                }
+            }
+        }
+        const std::string text = std::to_string(displayTons);
         const int32_t textWidth =
             lance == 0 && MultiPlayer() == nullptr ? BlackFont->Width(text.c_str()) : BlueFont->Width(text.c_str());
         BlackFont->WriteString(target, 0x13f - textWidth, top + 4, text.c_str(), -1);
@@ -388,10 +462,49 @@ auto MCBriefingScreen::PaintLook(const MCPane& target) -> void
     {
         static constexpr std::array<int32_t, 3> markerLines = {0x24, 0x94, 0x104};
 
+        // With the host's "base game drop zones" any player may fill any zone: the mission's own zones are marked as in
+        // single player (no player's number or colour), and a lance without slots has no marker.
+        const bool baseDropZones = MultiPlayer() != nullptr && MultiPlayer()->BaseDropZones();
+        const bool cooperativeCampaign =
+            MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign && !baseDropZones;
+        const std::array<uint8_t, 3> ownerColors = CooperativeOwnerPaletteColors();
+
+        // Co-op: lance n's marker is the number n + 1 in player n + 1's colour, with two players as with three (user
+        // request, 2026-11-17). Who deploys each lance is unchanged (MCCoopDeployment::ZoneOwners).
+        std::array<MCCoopMapBadges::Request, 3> requests{};
+
         for (int32_t zone = 0; zone < 3; zone++)
         {
+            const auto index = static_cast<size_t>(zone);
+            const auto [pointX, pointY] = DropZoneScreenPoint(GlobalLog()->DropZonePositions[MarkedZone + zone], MarkerScale);
+            // Every box is one square: the shared lance's holds both colours (it was twice as wide for two numbers).
+            requests[index] = {static_cast<int32_t>(pointX), static_cast<int32_t>(pointY), MCCoopMapBadges::BoxSize};
+        }
+
+        // Co-op: zones that are close on the map (often all three on one point) would stack their numbered boxes, so
+        // the boxes are laid out clear of each other on the map picture (0x159, 0x1a) .. (0x273, 0x134). The zones
+        // themselves, and where the lances drop, are untouched.
+        std::vector<MCCoopMapBadges::Spot> spots;
+        if (cooperativeCampaign)
+        {
+            spots = MCCoopMapBadges::Place(requests, MCCoopMapBadges::BoxSize, 0x15a, 0x1b, 0x272, 0x133);
+        }
+
+        for (int32_t zone = 0; zone < 3; zone++)
+        {
+            const auto index = static_cast<size_t>(zone);
+            const auto& baseSlots = GlobalLog()->CooperativeBaseDropSlots;
+
+            if (baseDropZones && !std::any_of(baseSlots.begin() + zone * 4, baseSlots.begin() + zone * 4 + 4,
+                                              [](bool open) { return open; }))
+            {
+                continue;
+            }
+
             DrawDropZoneMarker(target, GlobalLog()->DropZonePositions[MarkedZone + zone], MarkerScale,
-                               markerLines[static_cast<size_t>(zone)]);
+                               markerLines[index],
+                               cooperativeCampaign ? ownerColors[index] : DropZoneColor, cooperativeCampaign ? zone : -1,
+                               cooperativeCampaign ? spots[index] : MCCoopMapBadges::Spot{});
         }
     }
 
@@ -400,9 +513,10 @@ auto MCBriefingScreen::PaintLook(const MCPane& target) -> void
     PaintTonnageBar(target, MaxDeployTonnage, CurDeployTonnage, GlobalLog()->HammerDown != 0);
     std::string_view launchName = "lsbdf01.tga";
 
-    if (!LaunchPressed && !ButtonsLocked)
+    if (!LaunchPressed && !DeploymentEditsLocked())
     {
-        bool ready = CurDeployTonnage >= 1;
+        bool ready = CurDeployTonnage >= 1 ||
+                     (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign && !MultiPlayer()->IsHost);
 
         if (ready && (MaxDeployTonnage < CurDeployTonnage || GlobalLog()->RequiredAssigned() == 0))
         {
@@ -586,6 +700,23 @@ auto MCBriefingScreen::MpCalcTonnages() -> void
         CurDeployTonnage += LanceTons(lance);
     }
 
+    if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+    {
+        // Each peer's DeploySlots holds its own units and DropSlots holds teammate deployments. Co-op shares the
+        // campaign mission's full squad tonnage limit, so include those remote units in the local drop check too.
+        for (const auto& lance : GlobalLog()->DropSlots)
+        {
+            for (const MCDropSlot& slot : lance)
+            {
+                if (const std::shared_ptr<MCLogPart> part = slot.Part.lock();
+                    part != nullptr && part->CommanderID != MultiPlayer()->CheckInId)
+                {
+                    CurDeployTonnage += static_cast<int32_t>(part->CurTonnage);
+                }
+            }
+        }
+    }
+
     DrawTonnageBar();
 }
 
@@ -715,7 +846,7 @@ auto MCBriefingScreen::ShowHoverHelp(int32_t xPos, int32_t yPos) -> void
     {
         ShowHelp(0x41);
 
-        if (!ButtonsLocked)
+        if (!DeploymentEditsLocked())
         {
             MCLogistics::HoverScreenButton(*this, 2);
         }
@@ -724,7 +855,7 @@ auto MCBriefingScreen::ShowHoverHelp(int32_t xPos, int32_t yPos) -> void
     {
         ShowHelp(0x42);
 
-        if (!ButtonsLocked)
+        if (!DeploymentEditsLocked())
         {
             MCLogistics::HoverScreenButton(*this, 3);
         }
@@ -770,14 +901,15 @@ auto MCBriefingScreen::ShowHoverHelp(int32_t xPos, int32_t yPos) -> void
 auto MCBriefingScreen::HandleClick(int32_t xPos, int32_t yPos) -> void
 {
     const POINT point{xPos, yPos};
+    GlobalLog()->LogTabClick(xPos, yPos);
 
-    if (!ButtonsLocked && Inside(point, 2, 0x34, 0xd1, 0x45))
+    if (!DeploymentEditsLocked() && Inside(point, 2, 0x34, 0xd1, 0x45))
     {
         GlobalLog()->SetUpPurchaseScreen(true);
         return;
     }
 
-    if (!ButtonsLocked && Inside(point, 2, 0x46, 0xd1, 0x57))
+    if (!DeploymentEditsLocked() && Inside(point, 2, 0x46, 0xd1, 0x57))
     {
         GlobalLog()->SetUpRepairScreen(true);
         return;
@@ -793,7 +925,7 @@ auto MCBriefingScreen::HandleClick(int32_t xPos, int32_t yPos) -> void
             return;
         }
 
-        CheckExit();
+        GlobalLog()->OpenMainMenuFromLogistics();
         return;
     }
 
@@ -818,13 +950,78 @@ auto MCBriefingScreen::HandleClick(int32_t xPos, int32_t yPos) -> void
     }
 }
 
+auto MCBriefingScreen::DeploymentEditsLocked() const -> bool
+{
+    const auto multiplayer = MultiPlayer();
+    return ButtonsLocked || (multiplayer != nullptr && multiplayer->CooperativeCampaign &&
+                             (multiplayer->PrepareScenarioReceived ||
+                              multiplayer->IsReadyForBattle(multiplayer->CheckInId)));
+}
+
 auto MCBriefingScreen::Launch() -> void
 {
-    if (CurDeployTonnage == 0 ||
+    if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+    {
+        if (MultiPlayer()->PrepareScenarioReceived)
+        {
+            return;
+        }
+
+        if (MultiPlayer()->IsReadyForBattle(MultiPlayer()->CheckInId))
+        {
+            if (MultiPlayer()->CampaignUnreadyCooldownActive(MultiPlayer()->CheckInId))
+            {
+                LogCooperativeCampaignDiagnostic(std::format(
+                    "MCBriefingScreen: ignored unready click during {}ms cooldown for player {}",
+                    MCMultiPlayer::CampaignReadyCooldown.count(), MultiPlayer()->SessionManager->MyPlayer()->Name));
+                return;
+            }
+
+            MultiPlayer()->SendReadyForBattle(false);
+            LaunchPressed = false;
+            UpdateDisplay(false, false, 0, false, 0);
+            return;
+        }
+
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCBriefingScreen: player {} (check-in {}) requested launch with {} tons, max {} tons, assigned {}",
+            MultiPlayer()->SessionManager->MyPlayer()->Name, MultiPlayer()->CheckInId, CurDeployTonnage,
+            MaxDeployTonnage, GlobalLog()->RequiredAssigned()));
+    }
+
+    const bool emptyCoopGuest = MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign &&
+                                !MultiPlayer()->IsHost;
+
+    if ((!emptyCoopGuest && CurDeployTonnage == 0) ||
         ((MaxDeployTonnage < CurDeployTonnage || GlobalLog()->RequiredAssigned() == 0) && GlobalLog()->HammerDown == 0))
     {
+        if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+        {
+            LogCooperativeCampaignDiagnostic("MCBriefingScreen: launch rejected by deployment validation");
+        }
+
         SoundSystem()->PlayBettySample(0x1b);
         return;
+    }
+
+    if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+    {
+        const bool hasDeployedUnit = std::ranges::any_of(
+            GlobalLog()->DeploySlots, [](const auto& lance)
+            {
+                return std::ranges::any_of(lance, [](const auto& slot)
+                                           { return slot.Unit >= 0 || slot.Vehicle >= 0; });
+            });
+
+        // Guests can own no units when the host keeps the whole starting force. They still need to signal that they
+        // are ready, so only require a local deployed unit from the host who can validate the shared force.
+        if (MultiPlayer()->IsHost && !hasDeployedUnit)
+        {
+            LogCooperativeCampaignDiagnostic("MCBriefingScreen: launch rejected because no co-op unit is deployed");
+            GlobalLog()->Ticker->SetString("Deploy an assigned unit before readying.");
+            SoundSystem()->PlayBettySample(0x1b);
+            return;
+        }
     }
 
     LaunchPressed = true;
@@ -850,13 +1047,27 @@ auto MCBriefingScreen::Launch() -> void
         return;
     }
 
-    ButtonsLocked = true;
-    MultiPlayer()->SendReadyForBattle();
-    std::string text =
-        MCFormatPrintf(LoadGameString(0x379, 199).c_str(), MultiPlayer()->SessionManager->MyPlayer()->Name.c_str());
-    // The original's 304-byte buffer.
-    text.resize(std::min<size_t>(text.size(), 303));
-    MultiPlayer()->SendChat(0, text.data());
+    if (MultiPlayer()->CooperativeCampaign)
+    {
+        LaunchPressed = false;
+    }
+    else
+    {
+        ButtonsLocked = true;
+    }
+    if (MultiPlayer()->SendReadyForBattle() != 0)
+    {
+        return;
+    }
+
+    if (!MultiPlayer()->CooperativeCampaign)
+    {
+        std::string text =
+            MCFormatPrintf(LoadGameString(0x379, 199).c_str(), MultiPlayer()->SessionManager->MyPlayer()->Name.c_str());
+        // The original's 304-byte buffer.
+        text.resize(std::min<size_t>(text.size(), 303));
+        MultiPlayer()->SendChat(0, text.data());
+    }
 }
 
 auto MCBriefingScreen::HandleEvent(MCGuiEvent& event) -> void
@@ -1047,6 +1258,16 @@ auto MCBriefingScreen::SetUpMission() -> void
     MissionPane->ShowGuiWindow(true);
 }
 
+auto MCBriefingScreen::SetUpCooperativeMission() -> void
+{
+    // What SetUpOperation settles for a multiplayer briefing (no operation movie is pending, so the panes show),
+    // without opening the chat or ending the blinking of its buttons.
+    GlobalLog()->AutoPlayMovie = false;
+    MovieOver = -1;
+    StopSmackerMovies();
+    SetUpMission();
+}
+
 auto MCBriefingScreen::StopSmackerMovies() -> void
 {
     if (SmackerWindow == nullptr)
@@ -1072,10 +1293,29 @@ auto MCBriefingScreen::SetUpDeploy() -> void
     // Blocks of units still waiting are rebuilt; placed units keep theirs (redrawn).
     UndeployedMechs.clear();
     int32_t index = 0;
+    const bool cooperativeCampaign = MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign;
+    const uint32_t localPlayerId = cooperativeCampaign ? MultiPlayer()->SessionManager->MyPlayer()->Id : 0;
+    int32_t undeployedVehicles = 0;
 
     for (const std::shared_ptr<MCLogMech>& mech : GlobalLog()->ForceMechList->Mechs)
     {
         const int32_t mechIndex = index++;
+
+        if (cooperativeCampaign)
+        {
+            const bool visibleToPlayer = true;
+            std::shared_ptr<MCLogWarrior> pilot;
+            if (mech->PilotIndex >= 0)
+            {
+                GlobalLog()->AssignedWarriorList->GetWarriorInfo(mech->PilotIndex, pilot);
+            }
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCLogistics: deployment mech card index={} profile={} owner={} slot={} local={} visible={} "
+                "deployed={} pilotIndex={} pilot={}",
+                mechIndex, mech->FileName, mech->CooperativeOwnerID, mech->CooperativeOwnerSlot, localPlayerId,
+                visibleToPlayer, mech->Deployed, mech->PilotIndex,
+                pilot != nullptr ? pilot->Callsign : std::string("<none>")));
+        }
 
         if (mech->PilotIndex < 0)
         {
@@ -1095,9 +1335,25 @@ auto MCBriefingScreen::SetUpDeploy() -> void
 
     for (const std::shared_ptr<MCLogVehicle>& vehicle : GlobalLog()->ForceVehicleList->Vehicles)
     {
+        if (cooperativeCampaign)
+        {
+            const bool visibleToPlayer = true;
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCLogistics: deployment vehicle card profile={} owner={} slot={} local={} visible={} deployed={}",
+                vehicle->FileName, vehicle->CooperativeOwnerID, vehicle->CooperativeOwnerSlot, localPlayerId,
+                visibleToPlayer, vehicle->Deployed));
+        }
+
+        // A vehicle that needs a campaign pilot waits in the force until it has one.
         if (vehicle->Deployed == 0)
         {
+            if (!GlobalLog()->CanDeployVehicle(*vehicle))
+            {
+                continue;
+            }
+
             MCMechBriefBlock::Discard(vehicle->BriefBlock);
+            ++undeployedVehicles;
         }
         else
         {
@@ -1107,7 +1363,7 @@ auto MCBriefingScreen::SetUpDeploy() -> void
 
     // Three blocks a row.
     const auto mechCount = static_cast<int32_t>(UndeployedMechs.size());
-    const int32_t blocks = GlobalLog()->ForceVehicleList->GetVehicleCount() + mechCount;
+    const int32_t blocks = undeployedVehicles + mechCount;
     int32_t height = pane.Height();
 
     if (blocks >= 7)
@@ -1159,7 +1415,7 @@ auto MCBriefingScreen::SetUpDeploy() -> void
 
     for (const std::shared_ptr<MCLogVehicle>& vehicle : GlobalLog()->ForceVehicleList->Vehicles)
     {
-        if (vehicle->Deployed != 0)
+        if (vehicle->Deployed != 0 || !GlobalLog()->CanDeployVehicle(*vehicle))
         {
             continue;
         }

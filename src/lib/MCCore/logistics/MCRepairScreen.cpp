@@ -62,6 +62,13 @@ namespace
 
         auto drawRow = [&](auto& block)
         {
+            // A unit joins the force list the moment its drag starts, but its row is only in the pane once it is dropped
+            // there; until then its row has no place (a stale or zero slot) and must not be painted.
+            if (block.Parent.expired())
+            {
+                return;
+            }
+
             const int32_t top = block.SlotIndex * MCLogInvScreen::UnitBlockHeight;
             const int32_t screenTop = place.OriginY + top;
 
@@ -147,6 +154,11 @@ auto MCRepairScreen::Destroy() -> void
 
 auto MCRepairScreen::SelectMech(std::shared_ptr<MCLogMech> mech) -> void
 {
+    if (mech != nullptr && !GlobalLog()->CanEditCooperativeUnit(*mech))
+    {
+        return;
+    }
+
     std::shared_ptr<MCLogMech> oldMech = GlobalLog()->RepairScreen->SelectedMech();
     GlobalLog()->RepairScreen->_SelectedMech = mech;
 
@@ -181,6 +193,11 @@ auto MCRepairScreen::SelectMech(std::shared_ptr<MCLogMech> mech) -> void
 
 auto MCRepairScreen::SelectVehicle(std::shared_ptr<MCLogVehicle> vehicle) -> void
 {
+    if (vehicle != nullptr && !GlobalLog()->CanEditCooperativeUnit(*vehicle))
+    {
+        return;
+    }
+
     std::shared_ptr<MCLogVehicle> oldVehicle = GlobalLog()->RepairScreen->SelectedVehicle();
     GlobalLog()->RepairScreen->_SelectedVehicle = vehicle;
 
@@ -360,6 +377,8 @@ auto MCRepairScreen::HandleEvent(MCGuiEvent& event) -> void
             return PtInRect(area, point) != 0;
         };
 
+        GlobalLog()->LogTabClick(point.x, point.y);
+
         if (inside(2, 0x34, 0xd1, 0x45))
         {
             GlobalLog()->SetUpPurchaseScreen(true);
@@ -376,7 +395,7 @@ auto MCRepairScreen::HandleEvent(MCGuiEvent& event) -> void
         {
             if (MultiPlayer() != nullptr)
             {
-                CheckExit();
+                GlobalLog()->OpenMainMenuFromLogistics();
                 return;
             }
 

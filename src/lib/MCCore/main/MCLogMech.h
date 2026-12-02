@@ -54,6 +54,9 @@ public:
     /// <summary>The pilot modifier: the pilot's rank against the mech's weight class.</summary>
     int32_t CalcPilotModifier();
 
+    /// <summary>Whether this mech gets its pilot from a transient network roster rather than the campaign roster.</summary>
+    bool UsesNetworkPilot() const { return !LocalPart && CooperativeOwnerSlot == 0xffffffffU; }
+
     /// <summary>
     /// Recomputes <see cref="MCLogPart::ResourcePoints"/> from the chassis, the components and the damage; weapons,
     /// ammunition and equipment count only when <paramref name="repaired"/>.

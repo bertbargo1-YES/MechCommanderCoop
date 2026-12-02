@@ -8,6 +8,9 @@
 #include "lib/MCMsvcSort.h"
 #include "platform/MCDirectPlay.h"
 
+#include <chrono>
+#include <thread>
+
 // The session manager's sends: plain, guaranteed (numbered per player and kept until verified), to a group or to the
 // server, the messages queued until this machine has a player number, file announcements, latency and the server
 // switch.
@@ -381,6 +384,60 @@ void MCSessionManager::SendMessageToPlayerGuaranteed(uint32_t playerID, std::spa
     }
 }
 
+bool MCSessionManager::WaitForVerifyRoom(int maxUnverified, std::chrono::milliseconds timeout,
+                                         std::vector<uint32_t>& notWaitedFor)
+{
+    if (MyPlayer() == nullptr || !HasPlayerNumber)
+    {
+        return true;
+    }
+
+    // The receive pass only queues system messages, so the player list does not change while this waits.
+    const auto overLimit = [&]
+    {
+        std::vector<uint32_t> ids;
+
+        for (const std::shared_ptr<MCFidpPlayer>& player : Players)
+        {
+            if (player != nullptr && !IsMyPlayer(*player) && player->HasPlayerNumber &&
+                !std::ranges::contains(notWaitedFor, player->Id) && player->VerifyCountDifference() > maxUnverified)
+            {
+                ids.push_back(player->Id);
+            }
+        }
+
+        return ids;
+    };
+
+    // The wall clock, not the game's: the wait must end even where the game's clock stands still.
+    const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + timeout;
+    std::vector<uint32_t> waiting = overLimit();
+
+    while (!waiting.empty())
+    {
+        if (std::chrono::steady_clock::now() >= deadline)
+        {
+            notWaitedFor.insert(notWaitedFor.end(), waiting.begin(), waiting.end());
+            return false;
+        }
+
+        {
+            std::scoped_lock lock(CriticalSection);
+            ReceiveThread();
+            UpdateGuaranteedMessages();
+        }
+
+        waiting = overLimit();
+
+        if (!waiting.empty())
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+
+    return true;
+}
+
 void MCSessionManager::SendMessageToServerGuaranteed(std::span<uint8_t> message)
 {
     if (!HasPlayerNumber)
@@ -416,6 +473,12 @@ void MCSessionManager::SendMessageToServer(std::span<uint8_t> message)
 
 int32_t MCSessionManager::SendPlainMessage(uint32_t toID, std::span<const uint8_t> message)
 {
+    if (message.size() > 0x200)
+    {
+        SDL_Log("DirectPlay: truncating oversized message (%zu bytes, type %u, target %u)", message.size(),
+                LinkupHeaderOf(message), toID);
+    }
+
     std::scoped_lock lock(CriticalSection);
     return static_cast<int32_t>(
         DirectPlay->Send(MyPlayerID, toID, 0, message.first(std::min<size_t>(message.size(), 0x200))));

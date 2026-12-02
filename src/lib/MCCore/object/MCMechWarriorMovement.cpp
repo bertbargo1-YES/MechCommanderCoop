@@ -16,11 +16,112 @@
 #include "object/MCMechGameSystem.h"
 #include "sound/MCRadio.h"
 #include "terrain/MCTerrain.h"
+#include "main/MCCoopDiagnostics.h"
+#include "network/MCMultiPlayer.h"
 
 // The pilot's movement: its move goal and paths, and the movement decision tree.
 
 namespace
 {
+    /// <summary>
+    /// Port diagnostic (co-op host): why a route request failed, with what the path finders were given. The
+    /// 2026-11-16 sessions had enemy groups stand for minutes on "no route" (MIS0405's JM6s, -7) and by a bridge
+    /// (MIS0404's Hunchbacks), while the same routes plan on the undamaged map (PathfindingTests' probe). A -7 is
+    /// also what a failed short-range search becomes when start and goal share an area (the door search finds no
+    /// steps between an area and itself). One line per mover and reason in 10 s.
+    /// </summary>
+    void LogRouteFailure(MCMover& mover, int32_t reason, const MCVector3D& start, const MCVector3D& goal,
+                         int32_t startArea, bool triedLocal, int32_t localSteps, const MCGameObject* goalObj)
+    {
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+
+        if (multiplayer == nullptr || !multiplayer->CooperativeCampaign || !multiplayer->IsHost ||
+            !multiplayer->InMission)
+        {
+            return;
+        }
+
+        struct Last
+        {
+            int32_t Reason = 0;
+            float Time = -1.0e9f;
+        };
+        static std::unordered_map<int32_t, Last> last;
+        static uint32_t lastMission = 0;
+
+        if (CooperativeDiagnosticMissionChanged(lastMission))
+        {
+            last.clear();
+        }
+
+        Last& previous = last[mover.PartId];
+
+        if (ScenarioTime < previous.Time)
+        {
+            previous = Last{};
+        }
+
+        if (previous.Reason == reason && ScenarioTime - previous.Time < 10.0f)
+        {
+            return;
+        }
+
+        previous = Last{reason, ScenarioTime};
+        int32_t tileR = 0;
+        int32_t tileC = 0;
+        int32_t cellR = 0;
+        int32_t cellC = 0;
+        MCScenarioMap::WorldToMapPos(goal, tileR, tileC, cellR, cellC);
+        const int32_t goalArea = GlobalMoveMap().CalcArea(tileR, tileC);
+        const MCScenarioMap& map = GameMap();
+
+        // The cells within three of the goal: how many are blocked ground, how many are held by a planned path.
+        int32_t blocked = 0;
+        int32_t locked = 0;
+        const int32_t goalRow = tileR * MapCellDim + cellR;
+        const int32_t goalCol = tileC * MapCellDim + cellC;
+
+        for (int32_t row = goalRow - 3; row <= goalRow + 3; ++row)
+        {
+            for (int32_t col = goalCol - 3; col <= goalCol + 3; ++col)
+            {
+                const int32_t r = row / MapCellDim;
+                const int32_t c = col / MapCellDim;
+
+                if (row < 0 || col < 0 || !map.OnMap(r, c))
+                {
+                    ++blocked;
+                    continue;
+                }
+
+                const MCMapTile& tile = map.Map[static_cast<size_t>(r * map.Width + c)];
+                blocked += tile.GetCellPassable(row % MapCellDim, col % MapCellDim) == 0 ? 1 : 0;
+                locked += tile.GetCellPathLocked(row % MapCellDim, col % MapCellDim) != 0 ? 1 : 0;
+            }
+        }
+
+        const auto areaText = [](int32_t area)
+        {
+            if (area < 0 || area >= GlobalMoveMap().NumAreas)
+            {
+                return std::format("{}", area);
+            }
+
+            const MCGlobalMapArea& info = GlobalMoveMap().Areas[static_cast<size_t>(area)];
+            return std::format("{}(type={},closed={})", area, info.Type, info.Closed);
+        };
+
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP_ROUTE;event=failed;t={:.0f};part={};name={};reason={};at=({:.0f},{:.0f});goal=({:.0f},{:.0f});"
+            "goalPart={};startArea={};goalArea={};local={};localSteps={};goalCellBlocked={};near7x7Blocked={};"
+            "near7x7PathLocked={}",
+            ScenarioTime, mover.PartId, mover.DebugStatus, reason, start.X, start.Y, goal.X, goal.Y,
+            goalObj != nullptr ? goalObj->PartId : -1, areaText(startArea), areaText(goalArea), triedLocal,
+            localSteps, map.OnMap(tileR, tileC) &&
+                    map.Map[static_cast<size_t>(tileR * map.Width + tileC)].GetCellPassable(cellR, cellC) == 0,
+            blocked, locked));
+    }
+
     /// <summary>Whether movement cell (cellR, cellC) of tile (tileR, tileC) can be entered.</summary>
     bool CellPassable(int32_t tileR, int32_t tileC, int32_t cellR, int32_t cellC)
     {
@@ -615,6 +716,7 @@ auto MCMechWarrior::CalcMovePath(int32_t selectionIndex, uint32_t moveParams, in
                 }
                 else if (longRange == 0)
                 {
+                    LogRouteFailure(*mover, -5, start, goal, startArea, true, numSteps, goalObj.get());
                     LastMoveCalcErr = -5;
                     TriggerAlarm(MCPilotAlarmType::NoMovePath, static_cast<uint32_t>(-5));
                     return LastMoveCalcErr;
@@ -690,6 +792,8 @@ auto MCMechWarrior::CalcMovePath(int32_t selectionIndex, uint32_t moveParams, in
 
             if (numGlobalSteps == -1)
             {
+                LogRouteFailure(*mover, -13, start, goal, startArea, planLocal, planLocal ? numSteps : -99,
+                                goalObj.get());
                 Assert(pathNum == 0 || pathNum == 1, static_cast<uint32_t>(pathNum),
                        " Warrior.calcMovePath: pathNum should be 0 or 1 in Line 2157 ");
                 MCTacticalOrder alarmOrder;
@@ -707,6 +811,8 @@ auto MCMechWarrior::CalcMovePath(int32_t selectionIndex, uint32_t moveParams, in
 
             if (numGlobalSteps == 0)
             {
+                LogRouteFailure(*mover, -7, start, goal, startArea, planLocal, planLocal ? numSteps : -99,
+                                goalObj.get());
                 ClearMoveOrders();
                 LastMoveCalcErr = -7;
                 TriggerAlarm(MCPilotAlarmType::NoMovePath, static_cast<uint32_t>(-7));

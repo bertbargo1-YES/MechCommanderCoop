@@ -11,6 +11,7 @@
 #include "iface/MCTacticalInterface.h"
 #include "lib/MCFatal.h"
 #include "lib/MCDice.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCMissionGlobals.h"
 #include "mission/MCScenario.h"
 #include "network/MCMultiPlayer.h"
@@ -112,7 +113,8 @@ namespace
     }
 } // namespace
 
-void CallArtillery(int32_t commanderId, int32_t strikeType, MCVector3D location, int32_t seconds, int randomOffset)
+void CallArtillery(int32_t commanderId, int32_t strikeType, MCVector3D location, int32_t seconds, int randomOffset,
+                   bool replicatedEvent)
 {
     std::shared_ptr<MCCommander> commander = CommanderById(commanderId);
 
@@ -138,15 +140,57 @@ void CallArtillery(int32_t commanderId, int32_t strikeType, MCVector3D location,
         }
     }();
 
-    if (strikesLeft < 1)
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    const bool consumeCharge = ShouldConsumeArtilleryCharge(
+        multiplayer != nullptr && multiplayer->CooperativeCampaign,
+        multiplayer != nullptr && multiplayer->IsServer, replicatedEvent);
+
+    if (consumeCharge && strikesLeft < 1)
     {
         return;
     }
 
-    strikesLeft--;
-
-    if (MultiPlayer() != nullptr && 4 <= strikeType && strikeType <= 6)
+    if (consumeCharge)
     {
+        strikesLeft--;
+    }
+
+    // A guest never spends a charge of its own, but its copy of the host's pool follows the host's confirmed spends so
+    // the stockpile counters read the same on every client.
+    const bool mirrorCharge =
+        ShouldMirrorArtilleryCharge(multiplayer != nullptr && multiplayer->CooperativeCampaign,
+                                    multiplayer != nullptr && multiplayer->IsServer, replicatedEvent) &&
+        multiplayer->TacticalSupportCommanderId == commanderId;
+    if (mirrorCharge && strikesLeft > 0)
+    {
+        strikesLeft--;
+    }
+
+    if (multiplayer != nullptr && multiplayer->CooperativeCampaign)
+    {
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCArtillery: applied campaign support role={} commander={} type={} replicated={} chargeConsumed={} "
+            "mirrored={} location=({}, {}, {}) delay={} remaining={}",
+            multiplayer->IsHost ? "host" : "guest", commanderId, strikeType, replicatedEvent, consumeCharge,
+            mirrorCharge, location.X, location.Y, location.Z, seconds, strikesLeft));
+    }
+
+    // In multiplayer a Clan strike becomes the Inner Sphere's, except the co-op mission's own (see the rule), unless
+    // the host chose the players' strikes for the enemy.
+    const bool cooperativeCampaign = multiplayer != nullptr && multiplayer->CooperativeCampaign;
+    const bool enemyUsesPlayerStrikes = multiplayer != nullptr && multiplayer->EnemyUsesPlayerStrikes();
+    if (MCArtilleryUsesInnerSphereStrike(multiplayer != nullptr, cooperativeCampaign, commanderId, strikeType,
+                                         enemyUsesPlayerStrikes))
+    {
+        if (cooperativeCampaign && enemyUsesPlayerStrikes &&
+            !MCArtilleryUsesInnerSphereStrike(true, true, commanderId, strikeType))
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCArtillery: the mission's Clan strike comes as the players' artillery (host option) commander={} "
+                "type={}->{} location=({:.0f}, {:.0f})",
+                commanderId, strikeType, strikeType - 4, location.X, location.Y));
+        }
+
         strikeType -= 4;
     }
 
@@ -159,7 +203,7 @@ void CallArtillery(int32_t commanderId, int32_t strikeType, MCVector3D location,
 
     strike.SetPosition(location);
 
-    if (CommanderById(commanderId) == HomeCommander())
+    if (CommanderById(commanderId) == HomeCommander() || mirrorCharge)
     {
         for (const MCGuiOwned<MCArtilleryButton>& button : TacticalMap()->ArtilleryButtons)
         {
@@ -177,10 +221,15 @@ void CallArtillery(int32_t commanderId, int32_t strikeType, MCVector3D location,
         strike.TimeToImpact = -1.0f;
     }
 
-    if (MultiPlayer() != nullptr && MultiPlayer()->IsServer != 0)
+    if (multiplayer != nullptr && multiplayer->IsServer != 0)
     {
         MultiPlayer()->AddArtilleryChunk(commanderId, strikeType, location, seconds);
     }
+}
+
+void ApplyReplicatedArtillery(int32_t commanderId, int32_t strikeType, MCVector3D location, int32_t seconds)
+{
+    CallArtillery(commanderId, strikeType, location, seconds, 0, true);
 }
 
 MCArtillery::MCArtillery() = default;

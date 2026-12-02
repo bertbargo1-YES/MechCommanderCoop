@@ -15,6 +15,7 @@
 #include "logistics/MCMainMenu.h"
 #include "logistics/MCRegistrySettings.h"
 #include "main/MCLogistics.h"
+#include "network/MCMultiPlayer.h"
 #include "platform/MCPresenter.h"
 #include "platform/MCRenderer.h"
 #include "sound/MCSoundSystem.h"
@@ -23,6 +24,7 @@
 #include "logistics/MCSplashScreen.h"
 
 int32_t GameDifficulty = 1;
+bool GameDifficultyChosen = false;
 bool Only45Pixel = false;
 bool Force32MB = false;
 bool Force16MB = false;
@@ -132,6 +134,8 @@ namespace
     int32_t SavedRendererPreference = 0;
     int32_t SavedUiResolution = 0;
     int32_t SavedInterfaceLevel = 0;
+    /// <summary><see cref="GameDifficultyChosen"/> as the screen opened, for <see cref="CancelPrefs"/>.</summary>
+    bool SavedDifficultyChosen = false;
 
     /// <summary>The click INTERFACE VOLUME plays at its new level.</summary>
     constexpr uint32_t InterfacePreviewSample = 0x10;
@@ -211,6 +215,33 @@ namespace
         screen.AdoptChildOf(box, std::move(dropDown));
     }
 
+    /// <summary>
+    /// The difficulty the host of a co-op session set for this guest (which <c>GameDifficulty</c> then holds), or -1:
+    /// the host itself, single player, or a guest the host has not told yet.
+    /// </summary>
+    int32_t HostSessionDifficulty()
+    {
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        return multiplayer != nullptr ? multiplayer->HostDifficulty : -1;
+    }
+
+    /// <summary>
+    /// The DIFFICULTY drop-down changed the setting. A co-op guest plays at the host's difficulty and cannot change it:
+    /// the host's value goes back (the drop-down shows the setting, so it shows the host's again) with a word why.
+    /// </summary>
+    void DifficultyChanged(int32_t)
+    {
+        if (const int32_t host = HostSessionDifficulty(); host >= 0)
+        {
+            GameDifficulty = host;
+            ShowMenuMessage("The host sets the difficulty in a cooperative campaign.");
+            return;
+        }
+
+        // The player's own pick: a co-op host no longer starts on regular in its place.
+        GameDifficultyChosen = true;
+    }
+
     /// <summary>Difficulty toggle <paramref name="index"/> (0 easy, 1 regular, 2 hard) of the preferences screen.</summary>
     std::shared_ptr<MCLogToolButton> DifficultyToggle(int32_t index)
     {
@@ -243,6 +274,17 @@ namespace
             level = static_cast<uint8_t>(saved);
         }
     }
+}
+
+bool UseRegularDifficultyUnlessChosen()
+{
+    if (GameDifficultyChosen || GameDifficulty == 1)
+    {
+        return false;
+    }
+
+    GameDifficulty = 1;
+    return true;
 }
 
 void AddPreferencesPanel(MCGenericScreen& screen)
@@ -282,7 +324,7 @@ void AddPreferencesPanel(MCGenericScreen& screen)
 
     MCLogGroupBox& difficulty = AddBox(screen, panel, DifficultyBoxPlace, BoxOutlineColor);
     AddLabel(screen, difficulty, "DIFFICULTY", BoxTitleLeft, BoxTitleTop);
-    AddDropDown(screen, difficulty, GameDifficulty, {{"EASY", 0}, {"REGULAR", 1}, {"HARD", 2}}, nullptr);
+    AddDropDown(screen, difficulty, GameDifficulty, {{"EASY", 0}, {"REGULAR", 1}, {"HARD", 2}}, DifficultyChanged);
 
     MCLogGroupBox& renderer = AddBox(screen, panel, RendererBoxPlace, BoxOutlineColor);
     AddLabel(screen, renderer, "RENDERER", BoxTitleLeft, BoxTitleTop);
@@ -327,6 +369,7 @@ void ShowPreferences()
     SavedRendererPreference = GRendererPreference;
     SavedUiResolution = GUiResolution;
     SavedInterfaceLevel = SoundSystem()->InterfaceLevel;
+    SavedDifficultyChosen = GameDifficultyChosen;
     MCGenericScreen& screen = *logistics->PrefScreen;
     screen.Element<MCLogSlider>(BrightnessSliderElement)->SetCurrentValue(brightness);
     screen.Element<MCLogSlider>(MusicSliderElement)->SetCurrentValue(static_cast<int32_t>(logistics->SavedPrefs3));
@@ -361,6 +404,14 @@ void CancelPrefs()
     RestoreVolume(SoundSystem()->DigitalMasterVolume, logistics->SavedPrefs5);
     RestoreVolume(SoundSystem()->InterfaceLevel, SavedInterfaceLevel);
     GameDifficulty = logistics->SavedPrefs6;
+    GameDifficultyChosen = SavedDifficultyChosen;
+
+    // A co-op guest keeps the host's difficulty, also when the host changed it while this screen was open.
+    if (const int32_t host = HostSessionDifficulty(); host >= 0)
+    {
+        GameDifficulty = host;
+    }
+
     GRendererPreference = SavedRendererPreference;
     GUiResolution = SavedUiResolution;
     Cancel();
@@ -379,7 +430,11 @@ void WritePrefs()
     prefs.WriteIdBoolean("Force45Pixel", Only45Pixel);
     prefs.WriteIdBoolean("Force16Mb", Force16MB);
     prefs.WriteIdBoolean("Force32Mb", Force32MB);
-    prefs.WriteIdLong("Difficulty", GameDifficulty);
+    // A co-op guest's GameDifficulty is the host's for the session; its file keeps its own setting.
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    prefs.WriteIdLong("Difficulty", HostSessionDifficulty() >= 0 ? multiplayer->OwnDifficulty : GameDifficulty);
+    // Port (co-op): whether that difficulty is the player's pick (see GameDifficultyChosen).
+    prefs.WriteIdBoolean("DifficultyChosen", GameDifficultyChosen);
     prefs.WriteIdLong("Brightness", GuiSystem().GammaLevel);
     prefs.WriteIdLong("MusicVolume", SoundSystem()->MusicLevel);
     prefs.WriteIdLong("RadioVolume", SoundSystem()->RadioLevel);
@@ -392,6 +447,13 @@ void WritePrefs()
     prefs.WriteIdLong("UIResolution", GUiResolution);
     prefs.WriteIdBoolean("ShowFps", GShowFpsPreference != 0);
     MCKeyBindings::WritePrefs(prefs);
+
+    // The host of a co-op campaign sets the party's difficulty: tell the guests what it is now.
+    if (multiplayer != nullptr)
+    {
+        multiplayer->SendCampaignDifficulty();
+    }
+
     Cancel();
 }
 

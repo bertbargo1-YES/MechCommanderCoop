@@ -4,6 +4,77 @@
 #include "vfx/MCVfx.h"
 
 /// <summary>
+/// Port (co-op, user decision 2026-11-21): paint schemes the port adds after the game's own 119, which have no green.
+/// </summary>
+namespace MCPortPaintSchemes
+{
+    /// <summary>The game's paint schemes (fade.tbl and gfade.tbl alike: 151 tables, 32 of them haze).</summary>
+    inline constexpr int32_t GameSchemes = 119;
+    /// <summary>
+    /// The host's gold as the main colour with dark forest green as the second (user, 2026-11-21: "for player 3 ...
+    /// invert the gold and green"): the game's scheme 31 (the host's, gold with navy) with its second colour's nine
+    /// palette entries (48 to 56) turned to the palette's forest greens instead of navy.
+    /// </summary>
+    inline constexpr int32_t GoldWithForestGreen = GameSchemes;
+    /// <summary>The scheme <see cref="GoldWithForestGreen"/> is made from.</summary>
+    inline constexpr int32_t GoldWithForestGreenBase = 31;
+    /// <summary>The first paint entry of a scheme's second colour.</summary>
+    inline constexpr int32_t SecondFirstEntry = 48;
+    /// <summary>
+    /// The palette entries of the forest green for paint entries 48 to 56, darkest first, step for step with scheme
+    /// 31's navy there: #041400, #041400, #081C04, #102D08, #143D0C, #205914, #355D20, #3D6128, #3D6128 (hb.pal's
+    /// terrain greens, 97 to 108). The user tried a darker ramp (up to #1C4D10) on 2026-11-21 and chose this one again.
+    /// </summary>
+    inline constexpr std::array<uint8_t, 9> ForestGreenSecond = {97, 97, 98, 100, 102, 105, 107, 108, 108};
+
+    /// <summary>
+    /// A deep crimson as the main colour with navy as the second (user, 2026-11-21: "make player 2's red a deeper
+    /// shade", chose "Crimson"): the game's scheme 67 (red with navy) with its main colour's eight palette entries
+    /// (40 to 47) turned deeper, its bright end to the palette's pure reds.
+    /// </summary>
+    inline constexpr int32_t CrimsonWithNavy = GameSchemes + 1;
+    /// <summary>The scheme <see cref="CrimsonWithNavy"/> is made from.</summary>
+    inline constexpr int32_t CrimsonWithNavyBase = 67;
+    /// <summary>The first paint entry of a scheme's main colour.</summary>
+    inline constexpr int32_t MainFirstEntry = 40;
+    /// <summary>
+    /// The palette entries of the crimson for paint entries 40 to 47, darkest first: #241410, #351810, #411C14,
+    /// #5D1C14, #690000 (twice), #AA0000 (twice). Entries 237 and 238 are static (the game animates only the water's,
+    /// 216 to 223).
+    /// </summary>
+    inline constexpr std::array<uint8_t, 8> CrimsonMain = {41, 203, 57, 58, 237, 237, 238, 238};
+
+    /// <summary>
+    /// <paramref name="fadeTables"/> with the port's schemes added after the game's, when they hold exactly the game's
+    /// tables (the two haze sets of <paramref name="numBitmapHazeLevels"/> and <see cref="GameSchemes"/>); otherwise as
+    /// they are, and the port's schemes draw unpainted (<see cref="MCPalette::GetFadeTable"/> has none past the end).
+    /// </summary>
+    inline std::vector<uint8_t> WithPortSchemes(std::vector<uint8_t> fadeTables, int32_t numBitmapHazeLevels)
+    {
+        constexpr size_t tableSize = 256;
+        const size_t gameTables = static_cast<size_t>(numBitmapHazeLevels) * 2 + GameSchemes;
+        if (numBitmapHazeLevels < 0 || fadeTables.size() != gameTables * tableSize)
+        {
+            return fadeTables;
+        }
+
+        // Each port scheme is a game scheme with one colour's palette entries replaced, in scheme number order.
+        const auto add = [&](int32_t baseScheme, int32_t firstEntry, std::span<const uint8_t> entries)
+        {
+            const size_t base =
+                (static_cast<size_t>(numBitmapHazeLevels) * 2 + static_cast<size_t>(baseScheme)) * tableSize;
+            std::vector<uint8_t> scheme(fadeTables.begin() + static_cast<ptrdiff_t>(base),
+                                        fadeTables.begin() + static_cast<ptrdiff_t>(base + tableSize));
+            std::ranges::copy(entries, scheme.begin() + firstEntry);
+            fadeTables.insert(fadeTables.end(), scheme.begin(), scheme.end());
+        };
+        add(GoldWithForestGreenBase, SecondFirstEntry, ForestGreenSecond);
+        add(CrimsonWithNavyBase, MainFirstEntry, CrimsonMain);
+        return fadeTables;
+    }
+}
+
+/// <summary>
 /// The game palette and its fade tables (256-byte index translations: the haze levels and the actors' fades), as a
 /// palette FIT file describes them.
 /// </summary>

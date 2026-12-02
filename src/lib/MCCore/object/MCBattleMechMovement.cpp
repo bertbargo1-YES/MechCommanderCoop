@@ -54,6 +54,60 @@
 #include "object/MCWeaponChunkDebug.h"
 #include "object/MCWeaponShotInfo.h"
 #include "object/MCMoverMath.h"
+#include "main/MCCoopDiagnostics.h"
+
+namespace
+{
+    /// <summary>
+    /// Diagnostic: whether <paramref name="mech"/> is an enemy mech on the host of a co-op campaign, whose order and
+    /// path around a jump are logged (the user reported enemy mechs that jump and then stand; the logs had nothing on
+    /// it). Commanders 0 to 2 are the players.
+    /// </summary>
+    bool TracesCoopEnemyJump(MCBattleMech& mech)
+    {
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        return multiplayer != nullptr && multiplayer->CooperativeCampaign && multiplayer->IsHost &&
+               mech.GetCommanderId() > 2 && mech.GetPilot() != nullptr;
+    }
+
+    /// <summary>Diagnostic: one line of <paramref name="mech"/>'s place, order, target and path.</summary>
+    void LogCoopEnemyJump(MCBattleMech& mech, std::string_view event)
+    {
+        const std::shared_ptr<MCMechWarrior> pilot = mech.GetPilot();
+        const MCVector3D position = mech.GetPosition();
+        const std::shared_ptr<MCGameObject> target = pilot->GetLastTarget();
+        const MCMovePath* path = pilot->MoveOrders.Path[0].get();
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP_AI;event={};mission={};part={};t={:.1f};at=({:.0f},{:.0f});jumpGoal=({:.0f},{:.0f});status={};"
+            "order={};target={};pathStep={};pathSteps={};pathStepsUnpaused={};goalType={};yieldTime={:.1f};"
+            "timeOfLastStep={:.1f}",
+            event, Scenario() != nullptr ? Scenario()->ScenarioScript : "<none>", mech.PartId, ScenarioTime, position.X,
+            position.Y, mech.JumpGoal.X, mech.JumpGoal.Y, mech.Status,
+            static_cast<int32_t>(std::to_underlying(pilot->CurTacOrder.Code)), target != nullptr ? target->PartId : -1,
+            path != nullptr ? path->CurStep : -1, path != nullptr ? path->NumSteps : -1,
+            path != nullptr ? path->NumStepsWhenNotPaused : -1, pilot->MoveOrders.GoalType,
+            pilot->MoveOrders.YieldTime, pilot->MoveOrders.TimeOfLastStep));
+    }
+
+    /// <summary>Diagnostic: for a minute after an enemy mech lands, what it is doing, every five seconds.</summary>
+    void TraceCoopEnemyAfterJump(MCBattleMech& mech)
+    {
+        if (ScenarioTime - mech.JumpTime >= 60.0f || !TracesCoopEnemyJump(mech))
+        {
+            return;
+        }
+
+        static std::unordered_map<int32_t, float> lastTrace;
+        float& last = lastTrace[mech.PartId];
+
+        // A new mission starts its clock again.
+        if (ScenarioTime < last || ScenarioTime - last >= 5.0f)
+        {
+            last = ScenarioTime;
+            LogCoopEnemyJump(mech, "after_jump");
+        }
+    }
+}
 
 auto MCBattleMech::CanMove() -> int
 {
@@ -308,6 +362,8 @@ auto MCBattleMech::MineCheck() -> void
     const int32_t tileR = ObjPosition.lock()->TileR;
     const int32_t tileC = ObjPosition.lock()->TileC;
     MCMapTile& here = GameMap().Map[GameMap().Width * tileR + tileC];
+    // Port (co-op): the lance's own record, which the enemy plans around in place of the side's (MCMineKnowledgeFor).
+    GameMap().LanceMines.NoteHit(MCMineLanceOfPart(PartId), tileR, tileC, GameMap().Height, GameMap().Width);
 
     if (GetAlignment() == -1)
     {
@@ -320,6 +376,17 @@ auto MCBattleMech::MineCheck() -> void
 
     if (MultiPlayer() != nullptr)
     {
+        // Diagnostic (co-op): who walked onto the mine, and how well its side now knows the tile (1 to 3).
+        if (MultiPlayer()->CooperativeCampaign)
+        {
+            LogCooperativeCampaignDiagnostic(
+                std::format("MCMP_MINE;event=hit;t={:.1f};part={};alignment={};tile=({},{});sideKnown={};lance={};"
+                            "lanceKnown={}",
+                            ScenarioTime, PartId, GetAlignment(), tileR, tileC,
+                            (here.Overlay >> (GetAlignment() == -1 ? 25 : 27)) & 3, MCMineLanceOfPart(PartId),
+                            GameMap().LanceMines.Known(MCMineLanceOfPart(PartId), tileR, tileC)));
+        }
+
         MultiPlayer()->AddMineChunk(tileR * 3 + ObjPosition.lock()->CellR, tileC * 3 + ObjPosition.lock()->CellC,
                                     Alignment != -1 ? 1 : 0, 3, 2);
     }
@@ -360,6 +427,11 @@ auto MCBattleMech::UpdateJump() -> int
         LastValidPosition = Position;
         path.CurStep++;
         PilotingCheck(1, 0.0f);
+
+        if (TracesCoopEnemyJump(*this))
+        {
+            LogCoopEnemyJump(*this, "jump_land");
+        }
     }
 
     if (actor.Airborne == 0)
@@ -1108,6 +1180,11 @@ auto MCBattleMech::SetControlSettings(char& newRotate, char& newThrottleSetting,
             if (gestureGoal == 6)
             {
                 InJump = true;
+
+                if (TracesCoopEnemyJump(*this))
+                {
+                    LogCoopEnemyJump(*this, "jump_start");
+                }
             }
 
             if (gestureGoal != 2)
@@ -1161,6 +1238,8 @@ auto MCBattleMech::UpdateMovement() -> void
 
         return gesture;
     };
+
+    TraceCoopEnemyAfterJump(*this);
 
     if (DisableThisFrame != 0)
     {
@@ -1223,6 +1302,13 @@ auto MCBattleMech::UpdateMovement() -> void
     }
 
     if (IsCaptured() != 0 || EngineBlowTime > -1.0f)
+    {
+        return;
+    }
+
+    // Port (co-op guest): an enemy mech is AI controlled on a guest too, so its falls and stand-ups are taken from the
+    // host here as a networked mech's are in NetUpdateMovement (see TakeHostFall). Nothing on the host or off-line.
+    if (TakeHostFall())
     {
         return;
     }

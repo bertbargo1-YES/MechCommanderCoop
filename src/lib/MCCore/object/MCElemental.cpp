@@ -546,11 +546,13 @@ auto MCElemental::Update() -> int32_t
             // Every vertex travelled, the elemental marks what it sees.
             if (Alignment == 1)
             {
-                Terrain()->MarkSeen(Position, Frame.J, 360.0f, GetProbeEffect() + Scenario()->MaxVisualRange, 1);
+                Terrain()->MarkSeen(Position, Frame.J, 360.0f, GetProbeEffect() + Scenario()->MaxVisualRange, 1,
+                                    PartId);
             }
             else if (Alignment == -1)
             {
-                Terrain()->MarkSeen(Position, Frame.J, 360.0f, GetProbeEffect() + Scenario()->MaxVisualRange, 2);
+                Terrain()->MarkSeen(Position, Frame.J, 360.0f, GetProbeEffect() + Scenario()->MaxVisualRange, 2,
+                                    PartId);
             }
 
             DistanceSinceMarkSeen = 0.0f;
@@ -658,7 +660,7 @@ auto MCElemental::Render() -> void
         }
         else
         {
-            const int32_t contactType = GetContactType(HomeTeam()->Id, tagged);
+            const int32_t contactType = DisplayedContactType(GetContactType(HomeTeam()->Id, tagged));
 
             if (contactType == 1)
             {

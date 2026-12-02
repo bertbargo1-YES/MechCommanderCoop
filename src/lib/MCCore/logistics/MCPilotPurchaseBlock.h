@@ -39,8 +39,9 @@ public:
 
     /// <summary>
     /// The hiring dialog's answer: a confirmed hire adds the pilot to the inventory, takes it off the store and pays.
+    /// <paramref name="playConfirmation"/> plays the pilot's confirmation line; only the purchaser's client plays it.
     /// </summary>
-    void OnHireConfirmed(int32_t result) const;
+    void OnHireConfirmed(int32_t result, bool playConfirmation = true) const;
 
     /// <summary>The list position the row is drawn at.</summary>
     int32_t Row = 0;

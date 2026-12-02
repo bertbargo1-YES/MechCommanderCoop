@@ -5,6 +5,7 @@
 #include "lib/MCFatal.h"
 #include "lib/MCFitIniFile.h"
 #include "lib/MCPacketFile.h"
+#include "linkup/MCFidpPlayer.h"
 #include "logistics/MCBriefingScreen.h"
 #include "logistics/MCLogTextObject.h"
 #include "logistics/MCMechBriefBlock.h"
@@ -25,12 +26,21 @@
 #include "logistics/MCVehicleRepairBlock.h"
 #include "main/MCGamePaths.h"
 #include "main/MCLogisticsShared.h"
+#include "main/MCLogWarriorList.h"
 #include "main/MCSystemConfig.h"
 #include "main/MCGameStrings.h"
+#include "main/MCCampaignOwnership.h"
+#include "main/MCCoopDiagnostics.h"
 #include "mission/MCMission.h"
 #include "network/MCMultiPlayer.h"
+#include "network/MCMPGameConfiguration.h"
+#include "object/MCMechWarrior.h"
 #include "object/MCObjectTypeManager.h"
+#include "platform/MCDisplay.h"
+#include "platform/MCInput.h"
 #include "vfx/MCVfxFunctions.h"
+
+#include <unordered_set>
 
 auto MCLogistics::LoadQuickStart(MCFitIniFile& file) -> void
 {
@@ -161,6 +171,272 @@ auto MCLogistics::SaveCampaign(std::string_view fileName) -> int32_t
     return MCMissionLogisticsBridge::LogisticsSaveGame(fileName);
 }
 
+auto MCLogistics::EnsureCooperativeMechId(MCLogPart& mech) -> uint32_t
+{
+    if (mech.CooperativeMechID != 0)
+    {
+        if (NextCooperativeMechID != 0 && NextCooperativeMechID <= mech.CooperativeMechID)
+        {
+            NextCooperativeMechID = mech.CooperativeMechID == std::numeric_limits<uint32_t>::max()
+                                        ? 0
+                                        : mech.CooperativeMechID + 1;
+        }
+        return mech.CooperativeMechID;
+    }
+
+    if (NextCooperativeMechID == 0)
+    {
+        LogCooperativeCampaignDiagnostic("MCLogistics: exhausted campaign BattleMech ID space");
+        return 0;
+    }
+
+    mech.CooperativeMechID = NextCooperativeMechID;
+    NextCooperativeMechID = NextCooperativeMechID == std::numeric_limits<uint32_t>::max()
+                                ? 0
+                                : NextCooperativeMechID + 1;
+    return mech.CooperativeMechID;
+}
+
+auto MCLogistics::EnsureCooperativeMechIds() -> void
+{
+    uint32_t greatest = 0;
+    const auto findGreatest = [&](const std::unique_ptr<MCLogMechList>& list)
+    {
+        if (list == nullptr)
+        {
+            return;
+        }
+        for (const std::shared_ptr<MCLogMech>& mech : list->Mechs)
+        {
+            greatest = std::max(greatest, mech->CooperativeMechID);
+        }
+    };
+    findGreatest(ForceMechList);
+    findGreatest(MechList);
+    const auto findGreatestVehicle = [&](const std::unique_ptr<MCLogVehicleList>& list)
+    {
+        if (list == nullptr)
+        {
+            return;
+        }
+        for (const std::shared_ptr<MCLogVehicle>& vehicle : list->Vehicles)
+        {
+            greatest = std::max(greatest, vehicle->CooperativeMechID);
+        }
+    };
+    findGreatestVehicle(ForceVehicleList);
+    findGreatestVehicle(VehicleList);
+    if (greatest != 0 && NextCooperativeMechID != 0 && NextCooperativeMechID <= greatest)
+    {
+        NextCooperativeMechID = greatest == std::numeric_limits<uint32_t>::max() ? 0 : greatest + 1;
+    }
+
+    std::unordered_set<uint32_t> seen;
+    const auto assignMissingOrDuplicate = [&](const std::unique_ptr<MCLogMechList>& list, std::string_view name)
+    {
+        if (list == nullptr)
+        {
+            return;
+        }
+        for (size_t index = 0; index < list->Mechs.size(); ++index)
+        {
+            MCLogMech& mech = *list->Mechs[index];
+            const uint32_t previous = mech.CooperativeMechID;
+            if (previous == 0 || !seen.insert(previous).second)
+            {
+                mech.CooperativeMechID = 0;
+                const uint32_t assigned = EnsureCooperativeMechId(mech);
+                if (assigned != 0)
+                {
+                    seen.insert(assigned);
+                }
+                LogCooperativeCampaignDiagnostic(std::format(
+                    "MCLogistics: company mech ID migration list={} index={} oldId={} newId={} chassis={} variant={} ownerSlot={} pilotIndex={}",
+                    name, index, previous, assigned, mech.Chassis, mech.NameVariant, mech.CooperativeOwnerSlot,
+                    mech.PilotIndex));
+            }
+        }
+    };
+    // Fixed traversal order makes legacy migration repeatable for peers loading the same save.
+    assignMissingOrDuplicate(ForceMechList, "force");
+    assignMissingOrDuplicate(MechList, "reserve");
+
+    // Company vehicles share the ID space (after every mech, so existing mech IDs and their order are unchanged).
+    const auto assignVehicles = [&](const std::unique_ptr<MCLogVehicleList>& list, std::string_view name)
+    {
+        if (list == nullptr)
+        {
+            return;
+        }
+        for (size_t index = 0; index < list->Vehicles.size(); ++index)
+        {
+            MCLogVehicle& vehicle = *list->Vehicles[index];
+            const uint32_t previous = vehicle.CooperativeMechID;
+            if (previous == 0 || !seen.insert(previous).second)
+            {
+                vehicle.CooperativeMechID = 0;
+                const uint32_t assigned = EnsureCooperativeMechId(vehicle);
+                if (assigned != 0)
+                {
+                    seen.insert(assigned);
+                }
+                LogCooperativeCampaignDiagnostic(std::format(
+                    "MCLogistics: company vehicle ID migration list={} index={} oldId={} newId={} chassis={} nameIndex={} "
+                    "ownerSlot={}",
+                    name, index, previous, assigned, vehicle.Chassis, vehicle.NameIndex, vehicle.CooperativeOwnerSlot));
+            }
+        }
+    };
+    assignVehicles(ForceVehicleList, "force");
+    assignVehicles(VehicleList, "reserve");
+}
+
+void MCLogistics::LogCooperativeCompanyMechIdentities(std::string_view phase) const
+{
+    const auto logList = [&](const std::unique_ptr<MCLogMechList>& list, std::string_view location)
+    {
+        if (list == nullptr)
+        {
+            return;
+        }
+        for (size_t index = 0; index < list->Mechs.size(); ++index)
+        {
+            const MCLogMech& mech = *list->Mechs[index];
+            std::string callsign = "<none>";
+            if (AssignedWarriorList != nullptr && mech.PilotIndex >= 0 &&
+                static_cast<size_t>(mech.PilotIndex) < AssignedWarriorList->Warriors.size())
+            {
+                callsign = AssignedWarriorList->Warriors[static_cast<size_t>(mech.PilotIndex)]->Callsign;
+            }
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCLogistics: company-id phase={} location={} index={} stableId={} profile={} chassis={} variant={} ownerSlot={} ownerId={} pilotIndex={} callsign={}",
+                phase, location, index, mech.CooperativeMechID, mech.FileName, mech.Chassis,
+                mech.NameVariant, mech.CooperativeOwnerSlot, mech.CooperativeOwnerID, mech.PilotIndex, callsign));
+        }
+    };
+    logList(ForceMechList, "force");
+    logList(MechList, "reserve");
+}
+
+auto MCLogistics::ApplyCooperativePurchaseMechIds(std::string_view profile, uint32_t firstID,
+                                                  uint16_t count) -> bool
+{
+    if (firstID == 0 || count == 0 || firstID > std::numeric_limits<uint32_t>::max() - (count - 1))
+    {
+        return false;
+    }
+
+    std::vector<std::shared_ptr<MCLogMech>> purchased;
+    for (const std::shared_ptr<MCLogMech>& mech : MechList->Mechs)
+    {
+        // FileName is the localized display name, not the catalog profile key. At this ordered commit boundary all
+        // previously accepted company mechs already have IDs, so the newly added ID-zero reserve entries are exact.
+        if (mech->CooperativeMechID == 0)
+        {
+            purchased.push_back(mech);
+        }
+    }
+    if (purchased.size() != count)
+    {
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCLogistics: purchase ID commit mismatch profile={} expectedCount={} newUnidentified={}", profile,
+            count, purchased.size()));
+        return false;
+    }
+
+    for (uint32_t offset = 0; offset < count; ++offset)
+    {
+        const uint32_t id = firstID + offset;
+        const auto exists = [&](const std::unique_ptr<MCLogMechList>& list)
+        {
+            return std::ranges::any_of(list->Mechs, [id](const std::shared_ptr<MCLogMech>& mech)
+                                       { return mech->CooperativeMechID == id; });
+        };
+        if (exists(ForceMechList) || exists(MechList))
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCLogistics: purchase ID commit would duplicate company mech ID {}", id));
+            return false;
+        }
+    }
+
+    for (uint32_t offset = 0; offset < count; ++offset)
+    {
+        MCLogMech& mech = *purchased[offset];
+        mech.CooperativeMechID = firstID + offset;
+        EnsureCooperativeMechId(mech);
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCLogistics: applied host purchase ID stableId={} profile={} chassis={} variant={} ownerSlot={} pilotIndex={}",
+            mech.CooperativeMechID, mech.FileName, mech.Chassis, mech.NameVariant, mech.CooperativeOwnerSlot,
+            mech.PilotIndex));
+    }
+    LogCooperativeCompanyMechIdentities("guest-purchase-commit");
+    return true;
+}
+
+auto MCLogistics::ApplyCooperativePurchaseVehicleIds(std::string_view profile, uint32_t firstID, uint16_t count)
+    -> bool
+{
+    if (firstID == 0 || count == 0 || firstID > std::numeric_limits<uint32_t>::max() - (count - 1))
+    {
+        return false;
+    }
+
+    // At this ordered commit boundary every earlier company unit already has an ID, so the ID-zero reserve vehicles
+    // are exactly the newly purchased ones.
+    std::vector<std::shared_ptr<MCLogVehicle>> purchased;
+    for (const std::shared_ptr<MCLogVehicle>& vehicle : VehicleList->Vehicles)
+    {
+        if (vehicle->CooperativeMechID == 0)
+        {
+            purchased.push_back(vehicle);
+        }
+    }
+    if (purchased.size() != count)
+    {
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCLogistics: vehicle purchase ID commit mismatch profile={} expectedCount={} newUnidentified={}", profile,
+            count, purchased.size()));
+        return false;
+    }
+
+    const auto idInUse = [&](uint32_t id)
+    {
+        const auto inVehicles = [id](const std::unique_ptr<MCLogVehicleList>& list)
+        {
+            return std::ranges::any_of(list->Vehicles, [id](const std::shared_ptr<MCLogVehicle>& vehicle)
+                                       { return vehicle->CooperativeMechID == id; });
+        };
+        const auto inMechs = [id](const std::unique_ptr<MCLogMechList>& list)
+        {
+            return std::ranges::any_of(list->Mechs,
+                                       [id](const std::shared_ptr<MCLogMech>& mech) { return mech->CooperativeMechID == id; });
+        };
+        return inVehicles(ForceVehicleList) || inVehicles(VehicleList) || inMechs(ForceMechList) || inMechs(MechList);
+    };
+    for (uint32_t offset = 0; offset < count; ++offset)
+    {
+        if (idInUse(firstID + offset))
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCLogistics: vehicle purchase ID commit would duplicate company unit ID {}", firstID + offset));
+            return false;
+        }
+    }
+
+    for (uint32_t offset = 0; offset < count; ++offset)
+    {
+        MCLogVehicle& vehicle = *purchased[offset];
+        vehicle.CooperativeMechID = firstID + offset;
+        EnsureCooperativeMechId(vehicle);
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCLogistics: applied host vehicle purchase ID stableId={} profile={} chassis={} nameIndex={} ownerSlot={}",
+            vehicle.CooperativeMechID, vehicle.FileName, vehicle.Chassis, vehicle.NameIndex,
+            vehicle.CooperativeOwnerSlot));
+    }
+    return true;
+}
+
 namespace
 {
     /// <summary>
@@ -232,12 +508,26 @@ namespace
     }
 }
 
-auto MCLogistics::LoadCampaign(std::string_view saveName, std::string_view extension, bool newCampaign, bool loadForce)
-    -> int32_t
+auto MCLogistics::LoadCampaign(std::string_view saveName, std::string_view extension, bool newCampaign, bool loadForce,
+                               std::string_view cooperativeScenario) -> int32_t
 {
     MCPacketFile packetFile;
     MCFitIniFile file;
     bool quickStart = false;
+    bool appliedMissionResults = false;
+    const bool cooperativeCampaign = MultiPlayer() != nullptr && !cooperativeScenario.empty();
+    const auto loadFailure = [&](std::string_view stage, int32_t error)
+    {
+        if (cooperativeCampaign)
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCLogistics: co-op campaign load failed stage={} save={} scenario={} error={}", stage, saveName,
+                cooperativeScenario, error));
+        }
+        return error;
+    };
+
+    CooperativeCampaignSaveName = cooperativeCampaign ? std::string(saveName) : std::string();
     BriefingScreen->ButtonsLocked = false;
     GuiSystem().ActivatePaletteFromTga(ArtPath + "logart\\lsrupm05.tga");
 
@@ -290,7 +580,17 @@ auto MCLogistics::LoadCampaign(std::string_view saveName, std::string_view exten
 
     if (result != 0)
     {
-        return result;
+        return loadFailure("open-save", result);
+    }
+
+    NextCooperativeMechID = 1;
+    if (cooperativeCampaign && file.SeekBlock("CoopUnitIds") == 0)
+    {
+        NextCooperativeMechID = file.Read<uint32_t>("NextMechID").value_or(1);
+        if (NextCooperativeMechID == 0)
+        {
+            SDL_Log("MCLogistics: co-op campaign exhausted its persistent BattleMech ID space");
+        }
     }
 
     if (!newCampaign)
@@ -314,10 +614,14 @@ auto MCLogistics::LoadCampaign(std::string_view saveName, std::string_view exten
     result = file.SeekBlock("General");
     Assert(result == 0, 0, " could not find General Block in campaign file ");
 
-    if (MultiPlayer() == nullptr)
+    if (MultiPlayer() == nullptr || cooperativeCampaign)
     {
         PurchaseFile = ReadRequiredText(file, "purchaseFile", 0x7f, " cound not read purchasing file in campain file ");
-        PlayerLights.reset();
+
+        if (MultiPlayer() == nullptr)
+        {
+            PlayerLights.reset();
+        }
     }
     else
     {
@@ -344,7 +648,7 @@ auto MCLogistics::LoadCampaign(std::string_view saveName, std::string_view exten
     RepairScreen->ClearSelection();
     int32_t savedMission = 0;
 
-    if (MultiPlayer() == nullptr)
+    if (MultiPlayer() == nullptr || cooperativeCampaign)
     {
         if (const MCFitResult<int32_t> number = file.Read<int32_t>("MissionNumber"); number.has_value())
         {
@@ -354,7 +658,7 @@ auto MCLogistics::LoadCampaign(std::string_view saveName, std::string_view exten
             {
                 SDL_Log("MCLogistics: %.*s names mission %d of %zu", static_cast<int>(saveName.size()), saveName.data(),
                         *number, Mission()->Scenarios.size());
-                return READ_ERR;
+                return loadFailure("saved-mission-index", READ_ERR);
             }
 
             savedMission = *number;
@@ -369,6 +673,53 @@ auto MCLogistics::LoadCampaign(std::string_view saveName, std::string_view exten
         Assert(result == 0, 0, " could not find Resource Points ");
         ResourcePoints = static_cast<int32_t>(
             ReadRequired<uint32_t>(file, "numPoints", " Could not find resource points in campaign file "));
+
+        if (cooperativeCampaign)
+        {
+            if (loadForce)
+            {
+                // The configured-match start packet carries the host's balance so every peer starts from one wallet.
+                ResourcePoints = MultiPlayer()->HomeTeam == 0 ? MultiPlayer()->Match.Team1Points
+                                                              : MultiPlayer()->Match.Team2Points;
+            }
+
+            // The campaign's scenario names are lower case (mis0101); a launch argument typed in another case (MIS0505)
+            // used to fail this lookup and leave the host in the ordinary multiplayer screens. The authored spelling
+            // is the one every peer and every later message uses.
+            // The scenario "auto" (a launcher's way of saying "wherever this save is") is the mission the save names;
+            // a campaign start file names none and is at the first mission, and a finished campaign has none left.
+            // (Copied first: the view may be the very string assigned below.)
+            std::string requestedScenario(cooperativeScenario);
+            if (MCIEquals(requestedScenario, "auto"))
+            {
+                const int32_t index = savedMission < 0 ? 0 : savedMission;
+                if (static_cast<size_t>(index) >= Mission()->Scenarios.size())
+                {
+                    return loadFailure("campaign-complete-no-mission-left", READ_ERR);
+                }
+
+                requestedScenario = Mission()->Scenarios[static_cast<size_t>(index)];
+            }
+
+            const auto found = std::ranges::find_if(Mission()->Scenarios, [&](const std::string& name)
+                                                    { return MCIEquals(name, requestedScenario); });
+            if (found == Mission()->Scenarios.end())
+            {
+                SDL_Log("MCLogistics: %s is not a scenario in campaign %.*s", requestedScenario.c_str(),
+                        static_cast<int>(MissionName.size()), MissionName.data());
+                return loadFailure("campaign-scenario-lookup", READ_ERR);
+            }
+            CurrentMission = static_cast<int32_t>(std::distance(Mission()->Scenarios.begin(), found));
+            // A configured match reloads the selected scenario without applying an old results packet. During a
+            // campaign transition, keep the save's mission index so the preceding mission's packet is consumed.
+            if (loadForce)
+            {
+                savedMission = CurrentMission;
+            }
+            MpMissionName = *found;
+            // The host's start message names the scenario from here, so the guests get the authored spelling too.
+            GameConfiguration.CampaignScenario = *found;
+        }
     }
     else
     {
@@ -392,7 +743,7 @@ auto MCLogistics::LoadCampaign(std::string_view saveName, std::string_view exten
         }
     }
 
-    if (MultiPlayer() == nullptr && !quickStart)
+    if ((MultiPlayer() == nullptr || cooperativeCampaign) && !quickStart)
     {
         // The force: unassigned then assigned entries of each kind, numbered on from the unassigned ones. An entry
         // names a profile or a packet of this save.
@@ -514,21 +865,21 @@ auto MCLogistics::LoadCampaign(std::string_view saveName, std::string_view exten
 
             if (result != 0)
             {
-                return result;
+                return loadFailure("campaign-component-block", result);
             }
 
             const MCFitResult<uint8_t> masterID = file.Read<uint8_t>("ComponantID");
 
             if (!masterID.has_value())
             {
-                return std::to_underlying(masterID.error());
+                return loadFailure("campaign-component-id", std::to_underlying(masterID.error()));
             }
 
             const MCFitResult<int32_t> available = file.Read<int32_t>("NumAvailable");
 
             if (!available.has_value())
             {
-                return std::to_underlying(available.error());
+                return loadFailure("campaign-component-count", std::to_underlying(available.error()));
             }
 
             MCInventoryList& inventory = *ComponentInventory;
@@ -555,14 +906,16 @@ auto MCLogistics::LoadCampaign(std::string_view saveName, std::string_view exten
         WarriorList->Heal(2);
     }
 
-    if (CurrentMission == savedMission || newCampaign || MultiPlayer() != nullptr)
+    // A co-op campaign can advance to a different scenario while staying in multiplayer. In that case, consume the
+    // previous scenario's local results packet just like single-player campaign progression does.
+    if (CurrentMission == savedMission || newCampaign || (MultiPlayer() != nullptr && !cooperativeCampaign))
     {
         // The current scenario names a scenario of the campaign, which the briefing and the mission start read.
-        if (MultiPlayer() == nullptr &&
+        if ((MultiPlayer() == nullptr || cooperativeCampaign) &&
             (CurrentMission < 0 || static_cast<size_t>(CurrentMission) >= Mission()->Scenarios.size()))
         {
             SDL_Log("MCLogistics: mission %d is past the campaign's %zu", CurrentMission, Mission()->Scenarios.size());
-            return READ_ERR;
+            return loadFailure("next-mission-index", READ_ERR);
         }
 
         Mission()->CurrentScenario = CurrentMission;
@@ -571,15 +924,22 @@ auto MCLogistics::LoadCampaign(std::string_view saveName, std::string_view exten
     }
     else
     {
+        appliedMissionResults = true;
         // Coming back from a mission: apply its results (the "<mission>.pkk" save the mission wrote).
         const std::string& resultName = CurrentMission - 1 == -1 ? Mission()->Scenarios[Mission()->CurrentScenario]
                                                                  : Mission()->Scenarios[CurrentMission - 1];
+        if (cooperativeCampaign)
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCLogistics: applying co-op results player={} savedMission={} nextMission={} result={} save={}",
+                MultiPlayer()->IsHost ? "host" : "guest", savedMission, CurrentMission, resultName, saveName));
+        }
         MCPacketFile resultFile;
         result = resultFile.Open(GamePath(SavePath, resultName, ".pkk"));
 
         if (result != 0)
         {
-            return result;
+            return loadFailure("open-results-packet", result);
         }
 
         result = resultFile.SeekPacket(0);
@@ -632,10 +992,13 @@ auto MCLogistics::LoadCampaign(std::string_view saveName, std::string_view exten
                 (assigned ? ForceMechList : MechList)->AddMech(resultFile, packet);
             });
 
-        // Force vehicles that were deployed are gone (the head of the list only).
-        while (!ForceVehicleList->Vehicles.empty() && ForceVehicleList->Vehicles.front()->Deployed)
+        // Force vehicles that were deployed are gone in the original rules (the head of the list only).
+        if (!cooperativeCampaign)
         {
-            ForceVehicleList->RemoveVehicle(0);
+            while (!ForceVehicleList->Vehicles.empty() && ForceVehicleList->Vehicles.front()->Deployed)
+            {
+                ForceVehicleList->RemoveVehicle(0);
+            }
         }
 
         // Salvaged mechs (not yet the player's) take the first pilot indexes; the others' move up past them.
@@ -653,6 +1016,15 @@ auto MCLogistics::LoadCampaign(std::string_view saveName, std::string_view exten
             }
         }
 
+        // In a co-op campaign the company vehicles that survived come home with their condition and pilot; only
+        // destroyed ones are lost, and the pilot of a lost one goes back to the roster. This runs after the shift
+        // above: pilots that joined the assigned list went in at its head, so until then every vehicle's PilotIndex
+        // is stale and would release the wrong pilot.
+        if (cooperativeCampaign)
+        {
+            ApplyCooperativeVehicleResults(file);
+        }
+
         // Mechs whose pilot ejected (and lives), then those whose pilot died, leave the force with their pilot; the
         // scan restarts after each.
         auto releaseMechs = [&](auto leaves, bool modifierFirst)
@@ -662,10 +1034,16 @@ auto MCLogistics::LoadCampaign(std::string_view saveName, std::string_view exten
                 std::shared_ptr<MCLogMech> mech;
                 ForceMechList->GetMechInfo(index, mech);
                 std::shared_ptr<MCLogWarrior> pilot;
-                AssignedWarriorList->GetWarriorInfo(mech->PilotIndex, pilot);
-                Assert(pilot != nullptr, 0, " Warrior in an assigned mech is NULL ");
 
-                if (!leaves(*pilot))
+                // Port fix (co-op, code review): a force mech with no pilot is passed over (see
+                // MCResultsReleaseSkipsMech); the list reads its negative index as the first pilot.
+                if (!MCResultsReleaseSkipsMech(cooperativeCampaign, mech->PilotIndex))
+                {
+                    AssignedWarriorList->GetWarriorInfo(mech->PilotIndex, pilot);
+                    Assert(pilot != nullptr, 0, " Warrior in an assigned mech is NULL ");
+                }
+
+                if (pilot == nullptr || !leaves(*pilot))
                 {
                     index++;
                     continue;
@@ -724,7 +1102,156 @@ auto MCLogistics::LoadCampaign(std::string_view saveName, std::string_view exten
         resultFile.Close();
     }
 
-    if (MultiPlayer() == nullptr)
+    if (cooperativeCampaign && appliedMissionResults)
+    {
+        // A post-mission load takes the results branch above; load the newly selected mission's briefing, map and
+        // deployment data here, as the single-player caller does before applying its results.
+        Mission()->CurrentScenario = CurrentMission;
+        Mission()->CurrentMovie = CurrentMission + 1;
+        GetCurrentMission();
+
+        // The result packet is open in `file` now. Reopen the campaign save so its compatibility owner-slot block is
+        // still available while the returned force is assigned back to the players.
+        file.Close();
+        result = packetFile.SeekPacket(0);
+        Assert(result == 0, 0, " could not reopen campaign save after mission results ");
+        result = file.Open(packetFile, packetFile.GetPacketSize());
+        Assert(result == 0, 0, " could not reopen campaign save packet after mission results ");
+    }
+
+    if (cooperativeCampaign)
+    {
+        const uint32_t localId = MultiPlayer()->SessionManager->MyPlayer()->Id;
+        const std::vector<uint32_t> owners = MultiPlayer()->Match.TeamPlayerIds(true, localId);
+        size_t forceIndex = 0;
+
+        if (owners.empty())
+        {
+            return loadFailure("friendly-player-roster", READ_ERR);
+        }
+
+        const auto host = std::ranges::find(owners, MultiPlayer()->HostID);
+        const uint32_t hostSlot = host != owners.end() ? static_cast<uint32_t>(host - owners.begin()) : 0;
+        const auto savedOwnerSlots = [&](std::string_view countName, std::string_view blockPrefix, size_t listSize)
+        {
+            std::vector<uint32_t> saved(listSize, static_cast<uint32_t>(owners.size()));
+
+            if (file.SeekBlock("CoopUnitOwners") != 0)
+            {
+                return saved;
+            }
+
+            const uint32_t count = file.Read<uint32_t>(countName).value_or(0);
+
+            for (size_t index = 0; index < std::min(static_cast<size_t>(count), listSize); index++)
+            {
+                if (file.SeekBlock(std::format("{}{}", blockPrefix, index)) == 0)
+                {
+                    const uint32_t owner = file.Read<uint32_t>("PlayerSlot").value_or(hostSlot);
+                    saved[index] = owner < owners.size() ? owner : hostSlot;
+                }
+            }
+
+            return saved;
+        };
+
+        const std::vector<uint32_t> savedReserveMechOwners =
+            savedOwnerSlots("NumReserveMechs", "ReserveMechOwner", MechList->Mechs.size());
+        const std::vector<uint32_t> savedForceMechOwners =
+            savedOwnerSlots("NumForceMechs", "ForceMechOwner", ForceMechList->Mechs.size());
+        const std::vector<uint32_t> savedReserveVehicleOwners =
+            savedOwnerSlots("NumReserveVehicles", "ReserveVehicleOwner", VehicleList->Vehicles.size());
+        const std::vector<uint32_t> savedForceVehicleOwners =
+            savedOwnerSlots("NumForceVehicles", "ForceVehicleOwner", ForceVehicleList->Vehicles.size());
+
+        for (size_t index = 0; index < MechList->Mechs.size(); index++)
+        {
+            MCLogMech& mech = *MechList->Mechs[index];
+            const uint32_t owner = MCCampaignOwnership::ResolveOwnerSlot(
+                mech.CooperativeOwnerSlot, savedReserveMechOwners[index], std::nullopt, hostSlot, owners.size());
+            mech.CooperativeOwnerSlot = owner;
+            mech.CooperativeOwnerID = owners[owner];
+        }
+
+        for (size_t index = 0; index < VehicleList->Vehicles.size(); index++)
+        {
+            MCLogVehicle& vehicle = *VehicleList->Vehicles[index];
+            const uint32_t owner = MCCampaignOwnership::ResolveOwnerSlot(
+                vehicle.CooperativeOwnerSlot, savedReserveVehicleOwners[index], std::nullopt, hostSlot, owners.size());
+            vehicle.CooperativeOwnerSlot = owner;
+            vehicle.CooperativeOwnerID = owners[owner];
+        }
+
+        const auto localSlot = std::ranges::find(owners, localId);
+        if (localSlot != owners.end())
+        {
+            AppName = MultiPlayer()->IsHost
+                          ? "MechCommander Redux - Host"
+                          : std::format("MechCommander Redux - Player {}", localSlot - owners.begin() + 1);
+            WindowTitle = AppName + " -- Logistics";
+            if (const std::shared_ptr<MCDisplay> display = MCInput::Display())
+            {
+                display->SetTitle(WindowTitle.c_str());
+            }
+        }
+
+        const auto ownerForForceIndex = [&](size_t index)
+        {
+            uint32_t profileOwnerSlot = MCCampaignOwnership::UnassignedOwnerSlot;
+            uint32_t compatibilityOwnerSlot = static_cast<uint32_t>(owners.size());
+
+            if (index < ForceMechList->Mechs.size())
+            {
+                const MCLogMech& mech = *ForceMechList->Mechs[index];
+                profileOwnerSlot = mech.CooperativeOwnerSlot;
+                compatibilityOwnerSlot = savedForceMechOwners[index];
+            }
+            else if (index - ForceMechList->Mechs.size() < savedForceVehicleOwners.size())
+            {
+                const MCLogVehicle& vehicle = *ForceVehicleList->Vehicles[index - ForceMechList->Mechs.size()];
+                profileOwnerSlot = vehicle.CooperativeOwnerSlot;
+                compatibilityOwnerSlot = savedForceVehicleOwners[index - ForceMechList->Mechs.size()];
+            }
+
+            std::optional<uint32_t> explicitOwnerSlot;
+            const auto assignment = std::ranges::find(GameConfiguration.CampaignUnitOwners, index,
+                                                       &MPCampaignUnitOwner::UnitIndex);
+            if (assignment != GameConfiguration.CampaignUnitOwners.end())
+            {
+                explicitOwnerSlot = assignment->OwnerIndex;
+            }
+
+            const uint32_t ownerIndex = MCCampaignOwnership::ResolveOwnerSlot(
+                profileOwnerSlot, compatibilityOwnerSlot, explicitOwnerSlot, hostSlot, owners.size());
+
+            const uint32_t ownerId = owners[ownerIndex];
+            SDL_Log("MCLogistics: cooperative force entry %zu assigned to player %u", index, ownerId);
+            return ownerId;
+        };
+
+        for (const std::shared_ptr<MCLogMech>& mech : ForceMechList->Mechs)
+        {
+            mech->CooperativeOwnerID = ownerForForceIndex(forceIndex++);
+            const auto owner = std::ranges::find(owners, mech->CooperativeOwnerID);
+            mech->CooperativeOwnerSlot = owner != owners.end() ? static_cast<uint32_t>(owner - owners.begin()) : hostSlot;
+            mech->Deployed = false;
+        }
+
+        for (const std::shared_ptr<MCLogVehicle>& vehicle : ForceVehicleList->Vehicles)
+        {
+            vehicle->CooperativeOwnerID = ownerForForceIndex(forceIndex++);
+            const auto owner = std::ranges::find(owners, vehicle->CooperativeOwnerID);
+            vehicle->CooperativeOwnerSlot =
+                owner != owners.end() ? static_cast<uint32_t>(owner - owners.begin()) : hostSlot;
+            vehicle->Deployed = false;
+        }
+
+        // Host assigns legacy identities once; peers run the same deterministic migration locally. Existing
+        // profile-sync commits and the campaign save transfer replace deployed identities with the host's values.
+        EnsureCooperativeMechIds();
+    }
+
+    if (MultiPlayer() == nullptr || cooperativeCampaign)
     {
         // The purchase options of this point in the campaign, and an automatic save when a new mission starts.
         MCFitIniFile masterFile;
@@ -745,7 +1272,27 @@ auto MCLogistics::LoadCampaign(std::string_view saveName, std::string_view exten
             SetUpOldPurchasing(oldPurchaseFile);
             // "Operation %d Mission %d" (a printf format from the string table).
             const std::string format = LoadGameString(CurPlanet == 0 ? 0x37a : 0x386, 199);
-            SaveCampaign(MCFormatPrintf(format.c_str(), operationNumber, missionNumber));
+            if (!cooperativeCampaign)
+            {
+                SaveCampaign(MCFormatPrintf(format.c_str(), operationNumber, missionNumber));
+            }
+        }
+
+        // Restore saved stock only for the same mission. A new mission restocks; legacy saves have no marker.
+        if (cooperativeCampaign)
+        {
+            bool preserveVehicleStock = false;
+            int32_t vehicleStockVersion = 1;
+            MCFitIniFile savedShop;
+            if (packetFile.SeekPacket(packetFile.GetNumPackets() - 1) == 0 &&
+                savedShop.Open(packetFile, static_cast<uint32_t>(packetFile.GetPacketSize())) == 0 &&
+                savedShop.SeekBlock("Header") == 0)
+            {
+                preserveVehicleStock = savedShop.Read<int32_t>("CoopVehicleStockMission").value_or(-1) == CurrentMission;
+                vehicleStockVersion = savedShop.Read<int32_t>("CoopVehicleStockVersion").value_or(1);
+                savedShop.Close();
+            }
+            ApplyCampaignVehicleShop(CampaignVehicleShopFile, preserveVehicleStock, vehicleStockVersion);
         }
 
         // Killed pilots leave the roster and can't be hired again.
@@ -783,6 +1330,16 @@ auto MCLogistics::LoadCampaign(std::string_view saveName, std::string_view exten
     }
 
     packetFile.Close();
+    if (cooperativeCampaign)
+    {
+        // IDs are now host-authoritative because the campaign snapshot handshake completed before Logistics.
+        // Normalize both the force and reserve ordering before rows are built or legacy force indexes are used. The
+        // vehicles too: the host's lists come straight from the save (each vehicle added at the front, so the file's
+        // order reversed), while a guest's are sorted as it applies the host's commits, and the two orders disagreed
+        // after every mission (run T: the host's force list read Von Luckner first, the guests' Saracen first).
+        ReorderMechs();
+        ReorderVehicles();
+    }
     MCLogInvScreen& screen = *RepairScreen;
     MCLogInvScreen::CreateMechInvBlock();
     screen.CreatePilotInvBlock();
@@ -790,6 +1347,67 @@ auto MCLogistics::LoadCampaign(std::string_view saveName, std::string_view exten
     MCLogInvScreen::CreateVhclInvBlock();
     screen.SetUpMechInv(true, true);
     screen.CreateVehiclePane();
+
+    if (cooperativeCampaign && appliedMissionResults)
+    {
+        file.Close();
+        packetFile.Close();
+
+        if (const int32_t saveResult = SaveCampaign(saveName); saveResult != 0)
+        {
+            SDL_Log("MCLogistics: failed to save co-op campaign results to %.*s (error %d)",
+                    static_cast<int>(saveName.size()), saveName.data(), saveResult);
+            return loadFailure("save-campaign-results", saveResult);
+        }
+
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCLogistics: co-op campaign results saved player={} save={} nextMission={} resourcePoints={} mechs={} vehicles={}",
+            MultiPlayer()->IsHost ? "host" : "guest", saveName, CurrentMission, ResourcePoints,
+            ForceMechList->Mechs.size(), ForceVehicleList->Vehicles.size()));
+    }
+
+    if (cooperativeCampaign)
+    {
+        const std::string_view role = MultiPlayer()->IsHost ? "host" : "guest";
+        const auto logPilotRoster = [&](std::string_view rosterName, const MCLogWarriorList& pilots)
+        {
+            for (size_t index = 0; index < pilots.Warriors.size(); index++)
+            {
+                const std::shared_ptr<MCLogWarrior>& pilot = pilots.Warriors[index];
+                if (pilot == nullptr)
+                {
+                    continue;
+                }
+
+                LogCooperativeCampaignDiagnostic(std::format(
+                    "MCLogistics: co-op pilot save-state player={} save={} mission={} roster={} index={} id={} "
+                    "callsign={} gunnery={} gunneryPoints={:.2f} assigned={} deployed={}",
+                    role, saveName, CurrentMission, rosterName, index, pilot->Id, pilot->Callsign,
+                    static_cast<int32_t>(pilot->Skills[SkillGunnery]), pilot->SkillPoints[SkillGunnery],
+                    pilot->Assigned, pilot->Deployed));
+            }
+        };
+        logPilotRoster("assigned", *AssignedWarriorList);
+        logPilotRoster("reserve", *WarriorList);
+
+        for (size_t index = 0; index < ForceMechList->Mechs.size(); index++)
+        {
+            const MCLogMech& mech = *ForceMechList->Mechs[index];
+            std::shared_ptr<MCLogWarrior> pilot;
+            if (mech.PilotIndex >= 0 && mech.PilotIndex < AssignedWarriorList->GetWarriorCount())
+            {
+                AssignedWarriorList->GetWarriorInfo(mech.PilotIndex, pilot);
+            }
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCLogistics: co-op pilot-mech save-state player={} save={} mission={} list=force forceIndex={} "
+                "mechId={} chassis={} variant={} ownerSlot={} pilotIndex={} callsign={} gunnery={} gunneryPoints={:.2f}",
+                role, saveName, CurrentMission, index, mech.CooperativeMechID, mech.MechName, mech.NameVariant,
+                mech.CooperativeOwnerSlot, mech.PilotIndex, pilot != nullptr ? pilot->Callsign : "<none>",
+                pilot != nullptr ? static_cast<int32_t>(pilot->Skills[SkillGunnery]) : -1,
+                pilot != nullptr ? pilot->SkillPoints[SkillGunnery] : 0.0f));
+        }
+    }
+
     return 0;
 }
 
@@ -818,10 +1436,38 @@ auto MCLogistics::GetCurrentMission() -> void
     }
     else
     {
-        // Each player on the team gets an equal share of the tonnage.
-        MaxDeployTonnage /= static_cast<int32_t>(MultiPlayer()->PlayersOnHomeTeam()->size());
-        briefingFile = ReadRequiredText(file, MultiPlayer()->HomeTeam == 0 ? "ISBriefingFile" : "ClanBriefingFile",
-                                        0x7f, " Could not find BriefingFile variable in mission file ");
+        // Normal multiplayer gives each player an equal share. A co-op campaign keeps the mission's authored squad
+        // limit shared across the whole team; MpCalcTonnages counts every teammate's drop slots, so dividing this
+        // limit would prevent heavier campaign units from being assigned to any player.
+        if (!MultiPlayer()->CooperativeCampaign)
+        {
+            MaxDeployTonnage /= static_cast<int32_t>(MultiPlayer()->PlayersOnHomeTeam()->size());
+        }
+        else
+        {
+            const int32_t authoredTonnage = MaxDeployTonnage;
+            MaxDeployTonnage = CooperativeCampaignDropWeight(fileName, authoredTonnage);
+
+            if (MaxDeployTonnage != authoredTonnage)
+            {
+                LogCooperativeCampaignDiagnostic(std::format(
+                    "MCLogistics: co-op drop weight mission={} authored={} applied={}", fileName, authoredTonnage,
+                    MaxDeployTonnage));
+            }
+
+            if (GameConfiguration.CampaignMaxTonnage >= 0)
+            {
+                // Test launch option -maxtonnage: a larger shared drop weight than the mission's authored one.
+                MaxDeployTonnage = GameConfiguration.CampaignMaxTonnage;
+            }
+        }
+
+        const std::string_view sideBriefing = MultiPlayer()->HomeTeam == 0 ? "ISBriefingFile" : "ClanBriefingFile";
+        if (!ReadText(file, sideBriefing, 0x7f, briefingFile))
+        {
+            briefingFile = ReadRequiredText(file, "BriefingFile", 0x7f,
+                                            " Could not find BriefingFile variable in mission file ");
+        }
     }
 
     // Format the briefing text into a port the width of the mission pane (at least 0xbf high), then copy it into
@@ -846,6 +1492,8 @@ auto MCLogistics::GetCurrentMission() -> void
     MissionFileName = text;
     const auto numDropZones =
         ReadRequired<int32_t>(file, "NumDropZones", " Could not read NumDropZones variable in mission file ");
+    const bool cooperativeCampaign = MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign;
+    CooperativeCampaignSpawnPointCount = 0;
 
     if (MultiPlayer() == nullptr)
     {
@@ -853,6 +1501,8 @@ auto MCLogistics::GetCurrentMission() -> void
     }
 
     Assert(numDropZones < 7, 0, "Too many drop zones");
+    // Co-op: each of the first three zones' slot count, for the single-player slots (base game drop zones option).
+    std::array<int32_t, NumLances> zoneSlotCounts{};
 
     // Port fix: a seventh or later zone wrote past the drop zone tables; it is left out.
     for (size_t zone = 0; zone < std::min(static_cast<size_t>(std::max(numDropZones, 0)), MaxDropZones); zone++)
@@ -860,6 +1510,11 @@ auto MCLogistics::GetCurrentMission() -> void
         file.SeekBlock(std::format("DropZone{}", zone));
         const auto numSlots =
             ReadRequired<int32_t>(file, "NumSlots", " Could not read NumSlots variable in mission file ");
+
+        if (zone < NumLances)
+        {
+            zoneSlotCounts[zone] = numSlots;
+        }
 
         // Single player: the zone's slots are the ones the player may fill (a zone is a lance of four; more than four
         // slots run on into the next lance's).
@@ -893,6 +1548,76 @@ auto MCLogistics::GetCurrentMission() -> void
                                                " Could not read OffsetY block in mission file ");
             info.Rotation = ReadRequired<float>(file, std::format("Rotation{}", slot),
                                                 " Could not read Rotation block in mission file ");
+
+            if (cooperativeCampaign && zone < NumLances && slot < static_cast<size_t>(std::max(numSlots, 0)) &&
+                CooperativeCampaignSpawnPointCount < CooperativeCampaignSpawnPoints.size())
+            {
+                const CooperativeCampaignSpawnPoint spawn{DropZonePositions[zone].X + info.OffsetX,
+                                                          DropZonePositions[zone].Y + info.OffsetY, info.Rotation};
+                CooperativeCampaignSpawnPoints[CooperativeCampaignSpawnPointCount] = spawn;
+                LogCooperativeCampaignDiagnostic(std::format(
+                    "MCLogistics: source spawn {} zone {} slot {} = ({:.1f},{:.1f}) facing {:.1f}", fileName,
+                    zone, slot, spawn.X, spawn.Y, spawn.Rotation));
+                CooperativeCampaignSpawnPointCount++;
+            }
+        }
+    }
+
+    if (cooperativeCampaign)
+    {
+        // One zone per lance: the mission's own where it has one, the missing ones beside the host (the same data on
+        // every client, so the briefing markers and the tactical placement agree).
+        std::array<MCCoopDeployment::Zone, NumLances> authored{};
+        const size_t authoredCount = std::min(static_cast<size_t>(std::max(numDropZones, 0)), NumLances);
+        for (size_t zone = 0; zone < authoredCount; ++zone)
+        {
+            authored[zone].X = DropZonePositions[zone].X;
+            authored[zone].Y = DropZonePositions[zone].Y;
+            for (size_t slot = 0; slot < LanceSlots; ++slot)
+            {
+                authored[zone].Slots[slot] = {DeploySlotPlacements[zone][slot].OffsetX,
+                                              DeploySlotPlacements[zone][slot].OffsetY,
+                                              DeploySlotPlacements[zone][slot].Rotation};
+            }
+        }
+
+        // With the host's "base game drop zones" option: the mission's zones only, and only its single-player slots,
+        // which any player may fill.
+        CooperativeBaseDropSlots =
+            MCCoopDeployment::BaseGameDropSlots(std::span<const int32_t>(zoneSlotCounts.data(), authoredCount));
+        const bool baseDropZones = MultiPlayer()->BaseDropZones();
+        const std::span<const MCCoopDeployment::Zone> authoredZones(authored.data(), authoredCount);
+        const MCCoopDeployment::ResolvedZones resolved =
+            baseDropZones ? MCCoopDeployment::ResolveBaseLanceZones(authoredZones, fileName)
+                          : MCCoopDeployment::ResolveLanceZones(authoredZones, fileName);
+        for (size_t lance = 0; lance < NumLances; ++lance)
+        {
+            const MCCoopDeployment::Zone& zone = resolved.Zones[lance];
+            DropZonePositions[lance] = {zone.X, zone.Y};
+            for (size_t slot = 0; slot < LanceSlots; ++slot)
+            {
+                DeploySlotPlacements[lance][slot] = {zone.Slots[slot].X, zone.Slots[slot].Y, zone.Slots[slot].Rotation};
+            }
+            CooperativeLanceFallback[lance] = resolved.Sources[lance] == MCCoopDeployment::ZoneSource::Fallback;
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCLogistics: co-op deployment lance {} zone ({:.1f},{:.1f}) source={} mission={} authoredZones={}", lance,
+                static_cast<double>(zone.X), static_cast<double>(zone.Y),
+                !CooperativeLanceFallback[lance] ? "mission" : baseDropZones ? "none" : "fallback", fileName,
+                authoredCount));
+        }
+
+        if (baseDropZones)
+        {
+            LocalDropSlot = CooperativeBaseDropSlots;
+            std::string slots;
+            for (size_t slot = 0; slot < NumDropSlots; ++slot)
+            {
+                slots += CooperativeBaseDropSlots[slot] ? '1' : '.';
+                slots += slot % LanceSlots == LanceSlots - 1 && slot + 1 < NumDropSlots ? " " : "";
+            }
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCLogistics: co-op base game drop zones mission={} zones={} slots={} (any player, first come)",
+                fileName, authoredCount, slots));
         }
     }
 

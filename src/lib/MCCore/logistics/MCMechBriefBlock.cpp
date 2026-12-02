@@ -8,8 +8,11 @@
 #include "logistics/MCDragIcon.h"
 #include "logistics/MCLogRows.h"
 #include "logistics/MCTicker.h"
+#include "linkup/MCFidpPlayer.h"
 #include "main/MCGamePaths.h"
 #include "main/MCLogistics.h"
+#include "main/MCLogisticsShared.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCGameStrings.h"
 #include "network/MCMultiPlayer.h"
 #include "object/MCMasterComponent.h"
@@ -69,6 +72,49 @@ namespace
     bool LocalSlot(int32_t lance, int32_t slot)
     {
         return GlobalLog()->LocalDropSlot[lance * 4 + slot] != 0;
+    }
+
+    /// <summary>
+    /// Co-op: another player's unit in drop slot <paramref name="slot"/> of <paramref name="lance"/>, or null. With the
+    /// host's "base game drop zones" every player may fill every slot, so a slot this player may use can hold a
+    /// teammate's unit (in DropSlots; this machine's own are in DeploySlots). First come, first served: it is not
+    /// replaced.
+    /// </summary>
+    std::shared_ptr<MCLogPart> TeammateUnitIn(int32_t lance, int32_t slot)
+    {
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+
+        if (multiplayer == nullptr || !multiplayer->CooperativeCampaign)
+        {
+            return nullptr;
+        }
+
+        std::shared_ptr<MCLogPart> part =
+            GlobalLog()->DropSlots[static_cast<size_t>(lance)][static_cast<size_t>(slot)].Part.lock();
+        return part != nullptr && part->CommanderID != multiplayer->CheckInId ? part : nullptr;
+    }
+
+    /// <summary>The name of the player who owns <paramref name="part"/> ("another player" when unknown).</summary>
+    std::string OwnerName(const MCLogPart& part)
+    {
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        const std::shared_ptr<MCFidpPlayer> owner =
+            multiplayer != nullptr && multiplayer->SessionManager != nullptr
+                ? multiplayer->SessionManager->GetPlayer(part.CooperativeOwnerID)
+                : nullptr;
+        return owner != nullptr ? std::string(owner->Name) : std::string("another player");
+    }
+
+    bool IsLocallyControlled(const MCLogPart& part)
+    {
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        if (multiplayer == nullptr || !multiplayer->CooperativeCampaign)
+        {
+            return true;
+        }
+
+        return multiplayer->SessionManager != nullptr && multiplayer->SessionManager->MyPlayer() != nullptr &&
+               part.CooperativeOwnerID == multiplayer->SessionManager->MyPlayer()->Id;
     }
 
     /// <summary>Drop slot <paramref name="slot"/> of <paramref name="lance"/>'s place on the screen.</summary>
@@ -190,6 +236,25 @@ auto MCMechBriefBlock::HandleEvent(MCGuiEvent& event) -> void
         }
         case 3:
         {
+            // Require the modifier for ownership changes; a plain right-click keeps its regular logistics behavior.
+            if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign && MultiPlayer()->IsHost &&
+                owner == GlobalLog()->BriefingScreen->DeployPane && event.ShiftKey != 0 &&
+                !GlobalLog()->BriefingScreen->DeploymentEditsLocked())
+            {
+                const std::shared_ptr<MCLogPart> part =
+                    Mech() != nullptr ? std::static_pointer_cast<MCLogPart>(Mech())
+                                      : std::static_pointer_cast<MCLogPart>(Vehicle());
+                if (part != nullptr && !part->Deployed)
+                {
+                    const uint32_t previousOwner = part->CooperativeOwnerID;
+                    const bool reassigned = GlobalLog()->CycleCooperativeUnitOwner(*part);
+                    LogCooperativeCampaignDiagnostic(std::format(
+                        "MCLogistics: shift-right-click reassignment for {} owner {} -> {} ({})", part->FileName,
+                        previousOwner, part->CooperativeOwnerID, reassigned ? "applied" : "rejected"));
+                }
+                return;
+            }
+
             if (!Drag.Left)
             {
                 Drag.Right = true;
@@ -205,6 +270,21 @@ auto MCMechBriefBlock::HandleEvent(MCGuiEvent& event) -> void
                 Drag.Y = event.Y - 0x17;
                 Drag.X = event.X - 0x1a;
                 MCDragIcon::Current()->MoveTo(Drag.X, Drag.Y, false);
+                return;
+            }
+
+            const std::shared_ptr<MCLogPart> part =
+                Mech() != nullptr ? std::static_pointer_cast<MCLogPart>(Mech())
+                                  : std::static_pointer_cast<MCLogPart>(Vehicle());
+            if (part != nullptr && !Drag.Right && MultiPlayer() != nullptr &&
+                MultiPlayer()->CooperativeCampaign && MultiPlayer()->IsHost &&
+                owner == GlobalLog()->BriefingScreen->DeployPane && !part->Deployed)
+            {
+                const auto assigned = MultiPlayer()->SessionManager->GetPlayer(part->CooperativeOwnerID);
+                GlobalLog()->Ticker->SetString(assigned != nullptr
+                                                   ? std::format("Assigned to {}. Shift+right-click to reassign.",
+                                                                 assigned->Name)
+                                                   : "Shift+right-click to reassign this unit.");
                 return;
             }
 
@@ -243,7 +323,14 @@ auto MCMechBriefBlock::PlaceInEmptySlot(int32_t lance, int32_t slot) const -> bo
 {
     const std::shared_ptr<MCLogVehicle> vehicle = Vehicle();
     const std::shared_ptr<MCLogMech> mech = Mech();
+    const std::shared_ptr<MCLogPart> part = mech != nullptr ? std::static_pointer_cast<MCLogPart>(mech)
+                                                           : std::static_pointer_cast<MCLogPart>(vehicle);
     auto& deploy = GlobalLog()->DeploySlots[lance][slot];
+
+    if (part == nullptr || !IsLocallyControlled(*part))
+    {
+        return false;
+    }
 
     if (mech != nullptr)
     {
@@ -292,6 +379,14 @@ auto MCMechBriefBlock::Settle(int32_t lance, int32_t slot) -> void
 
 auto MCMechBriefBlock::DropInFreeSlot() -> bool
 {
+    const std::shared_ptr<MCLogPart> part =
+        Mech() != nullptr ? std::static_pointer_cast<MCLogPart>(Mech())
+                          : std::static_pointer_cast<MCLogPart>(Vehicle());
+    if (part == nullptr || !IsLocallyControlled(*part))
+    {
+        return false;
+    }
+
     // Lance 1, 2 or 3 with its key held; else any.
     int32_t lance = -1;
 
@@ -327,7 +422,7 @@ auto MCMechBriefBlock::DropInFreeSlot() -> bool
 
             const auto& deploy = GlobalLog()->DeploySlots[l][s];
 
-            if (deploy.Unit != -1 || deploy.Vehicle != -1)
+            if (deploy.Unit != -1 || deploy.Vehicle != -1 || TeammateUnitIn(l, s) != nullptr)
             {
                 continue;
             }
@@ -350,13 +445,36 @@ auto MCMechBriefBlock::DropInFreeSlot() -> bool
 
 auto MCMechBriefBlock::DropInSlotAt(POINT point, int32_t firstLance) -> bool
 {
+    const std::shared_ptr<MCLogPart> part =
+        Mech() != nullptr ? std::static_pointer_cast<MCLogPart>(Mech())
+                          : std::static_pointer_cast<MCLogPart>(Vehicle());
+    if (part == nullptr || !IsLocallyControlled(*part))
+    {
+        return false;
+    }
+
     for (int32_t lance = firstLance; lance < 3; lance++)
     {
         for (int32_t slot = 0; slot < 4; slot++)
         {
-            if (!LocalSlot(lance, slot) || PtInRect(SlotRect(lance, slot), point) == 0)
+            if (PtInRect(SlotRect(lance, slot), point) == 0)
             {
                 continue;
+            }
+            if (!LocalSlot(lance, slot))
+            {
+                if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+                {
+                    GlobalLog()->Ticker->SetString("Deploy your units in your own drop slots.");
+                    return false;
+                }
+                continue;
+            }
+
+            if (const std::shared_ptr<MCLogPart> taken = TeammateUnitIn(lance, slot); taken != nullptr)
+            {
+                GlobalLog()->Ticker->SetString(std::format("{} has that drop slot.", OwnerName(*taken)));
+                return false;
             }
 
             auto& deploy = GlobalLog()->DeploySlots[lance][slot];
@@ -545,7 +663,26 @@ auto MCMechBriefBlock::PickUp(MCGuiEvent& event) -> void
     screen.BriefingBox = box;
     box->DrawBackground();
 
-    if (part->LocalPart == 0 || screen.ButtonsLocked)
+    if (screen.DeploymentEditsLocked())
+    {
+        return;
+    }
+
+    if (!IsLocallyControlled(*part))
+    {
+        if (const std::shared_ptr<MCFidpPlayer> assigned =
+                MultiPlayer()->SessionManager->GetPlayer(part->CooperativeOwnerID))
+        {
+            const bool hostCanReassign = MultiPlayer()->IsHost && owner == screen.DeployPane && !part->Deployed;
+            GlobalLog()->Ticker->SetString(hostCanReassign
+                                               ? std::format("Assigned to {}. Shift+right-click to reassign.",
+                                                             assigned->Name)
+                                               : std::format("Assigned to {}.", assigned->Name));
+        }
+        return;
+    }
+
+    if (part->LocalPart == 0)
     {
         return;
     }
@@ -673,8 +810,20 @@ auto MCMechBriefBlock::OnBeginDrag(MCLogPort& surface) -> void
 auto MCMechBriefBlock::PaintBlock(const MCPane& target, int32_t xPos, int32_t yPos, bool framed) -> void
 {
     const std::shared_ptr<MCLogVehicle> vehicle = Vehicle();
+
+    // A co-op campaign vehicle with a campaign pilot is laid out as a mech card: the pilot's callsign for the name, the
+    // diagram at the left and the pilot's picture at the right.
+    std::shared_ptr<MCLogWarrior> vehiclePilot;
+
+    if (Mech() == nullptr && vehicle != nullptr && vehicle->PilotIndex >= 0 &&
+        GlobalLog()->CampaignVehiclesNeedPilots() && vehicle->RequiresCampaignPilot())
+    {
+        GlobalLog()->AssignedWarriorList->GetWarriorInfo(vehicle->PilotIndex, vehiclePilot);
+    }
+
     // Drawn in place: the original put the block together in a picture of its art and copied it keyed on 0xff.
-    const std::shared_ptr<MCLogPort> art = LogScreenArt(Mech() == nullptr ? "lscupv00.tga" : "lscupm00.tga");
+    const std::shared_ptr<MCLogPort> art =
+        LogScreenArt(Mech() == nullptr && vehiclePilot == nullptr ? "lscupv00.tga" : "lscupm00.tga");
     MCLogBlockPort port(target, xPos, yPos, art != nullptr ? art->Width() : 1, art != nullptr ? art->Height() : 1,
                         true);
 
@@ -691,7 +840,38 @@ auto MCMechBriefBlock::PaintBlock(const MCPane& target, int32_t xPos, int32_t yP
         GreenFont->WriteString(port.Frame(), (Width() - textWidth) / 2, 3, text.c_str(), -1);
     };
 
-    if (Mech() == nullptr)
+    if (Mech() == nullptr && vehiclePilot != nullptr)
+    {
+        writeName(vehiclePilot->Callsign);
+
+        // The card art leaves the diagram's box transparent, as the mech card's does, and a mech wipes the box to colour
+        // 0x10 before it draws. Without it the slot's own art shows through: in a slot the player cannot fill the screen
+        // draws the grey cover under the block, which greyed the other players' vehicles on a guest's screen.
+        {
+            MCLogBlockPort box(port.Frame(), 2, 0xe, 0x19, 0x1e, true);
+            VfxPaneWipe(box.Frame(), 0x10);
+        }
+
+        MCLogBlockPort body(port.Frame(), 0, 0, port.Width(), port.Height(), true);
+
+        for (int32_t location = 0; location < 5; location++)
+        {
+            MCLogistics::DrawVehicleBodyLoc(*vehicle, location, body, 2, 0xe);
+        }
+
+        if (const std::shared_ptr<MCLogPort> picture = LogArt(std::format("{}{}", ArtPath, vehiclePilot->Picture)))
+        {
+            picture->CopyTo(port.Frame(), 0x1c, 0xe, true);
+        }
+
+        if (vehiclePilot->Health < 6.0f)
+        {
+            const auto healthEnd = static_cast<int32_t>(vehiclePilot->Health * 3.0f + 31.0f);
+            VfxLineDraw(port.Frame(), healthEnd, 0xb, 0x2f, 0xb, 0x10);
+            VfxLineDraw(port.Frame(), healthEnd, 0xc, 0x2f, 0xc, 0x10);
+        }
+    }
+    else if (Mech() == nullptr)
     {
         writeName(vehicle->FileName);
         MCLogBlockPort body(port.Frame(), 0, 0, port.Width(), port.Height(), true);
@@ -705,7 +885,7 @@ auto MCMechBriefBlock::PaintBlock(const MCPane& target, int32_t xPos, int32_t yP
     {
         std::shared_ptr<MCLogWarrior> warrior;
 
-        if (Mech()->LocalPart == 0)
+        if (Mech()->UsesNetworkPilot())
         {
             warrior = Mech()->NetworkPilot.lock();
         }
@@ -727,13 +907,18 @@ auto MCMechBriefBlock::PaintBlock(const MCPane& target, int32_t xPos, int32_t yP
             }
         }
 
-        // The pilot's picture.
-        const std::string picture = warrior == nullptr ? std::format("{}pilot{:02}.tga", ArtPath, Mech()->PilotIndex)
-                                                       : std::format("{}{}", ArtPath, warrior->Picture);
-
-        if (const std::shared_ptr<MCLogPort> pilot = LogArt(picture))
+        // The pilot's picture. Port fix: a mech without a pilot has no picture. The original built "pilot-1.tga" for
+        // it, a file that does not exist, and only ever drew blocks of mechs that had a pilot; in co-op a remote pilot
+        // or force change can leave such a mech's block on a screen that is showing (which made a three-client crash).
+        if (warrior != nullptr || Mech()->PilotIndex >= 0)
         {
-            pilot->CopyTo(port.Frame(), 0x1c, 0xe, true);
+            const std::string picture = warrior == nullptr ? std::format("{}pilot{:02}.tga", ArtPath, Mech()->PilotIndex)
+                                                           : std::format("{}{}", ArtPath, warrior->Picture);
+
+            if (const std::shared_ptr<MCLogPort> pilot = LogArt(picture))
+            {
+                pilot->CopyTo(port.Frame(), 0x1c, 0xe, true);
+            }
         }
 
         // The mech's status bar (green, yellow, red) and the pilot's health bar.
@@ -771,8 +956,38 @@ auto MCMechBriefBlock::PaintBlock(const MCPane& target, int32_t xPos, int32_t yP
         }
     }
 
+    std::optional<size_t> cooperativeOwnerSlot;
+    std::optional<uint8_t> cooperativeOwnerColor;
+
     if (MultiPlayer() != nullptr)
     {
+        if (MultiPlayer()->CooperativeCampaign)
+        {
+            const std::shared_ptr<MCLogPart> part =
+                Mech() != nullptr ? std::static_pointer_cast<MCLogPart>(Mech())
+                                  : std::static_pointer_cast<MCLogPart>(vehicle);
+            const auto palette = CooperativeOwnerPaletteColors();
+            if (part->CooperativeOwnerSlot < palette.size())
+            {
+                // The saved owner slot is authoritative for display. Recomputing it from the live player list can
+                // hide the badge while a peer is still joining, even though the campaign part already has an owner.
+                cooperativeOwnerSlot = part->CooperativeOwnerSlot;
+                cooperativeOwnerColor = palette[*cooperativeOwnerSlot];
+            }
+            else
+            {
+                // Older or not-yet-normalized campaign parts can still be resolved from their current owner id.
+                const std::vector<uint32_t> teammates = MultiPlayer()->Match.TeamPlayerIds(
+                    true, MultiPlayer()->SessionManager->MyPlayer()->Id);
+                const auto owner = std::ranges::find(teammates, part->CooperativeOwnerID);
+                if (owner != teammates.end() && static_cast<size_t>(owner - teammates.begin()) < palette.size())
+                {
+                    cooperativeOwnerSlot = static_cast<size_t>(owner - teammates.begin());
+                    cooperativeOwnerColor = palette[*cooperativeOwnerSlot];
+                }
+            }
+        }
+
         // Another player's unit is darkened.
         const int32_t index = Mech() != nullptr ? GlobalLog()->ForceMechList->GetMechIndex(Mech())
                                                 : GlobalLog()->ForceVehicleList->GetVehicleIndex(vehicle);
@@ -790,5 +1005,29 @@ auto MCMechBriefBlock::PaintBlock(const MCPane& target, int32_t xPos, int32_t yP
         VfxLineDraw(port.Frame(), 0, 1, 0, Height() - 2, 0x32);
         VfxLineDraw(port.Frame(), 0, Height() - 1, Width() - 1, Height() - 1, 0x15);
         VfxLineDraw(port.Frame(), Width() - 1, 0, Width() - 1, Height() - 2, 0x15);
+    }
+
+    if (cooperativeOwnerColor.has_value())
+    {
+        constexpr int32_t outline = 3;
+        for (int32_t edge = 0; edge < outline; edge++)
+        {
+            VfxLineDraw(port.Frame(), edge, edge, Width() - 1 - edge, edge, *cooperativeOwnerColor);
+            VfxLineDraw(port.Frame(), edge, edge, edge, Height() - 1 - edge, *cooperativeOwnerColor);
+            VfxLineDraw(port.Frame(), edge, Height() - 1 - edge, Width() - 1 - edge,
+                        Height() - 1 - edge, *cooperativeOwnerColor);
+            VfxLineDraw(port.Frame(), Width() - 1 - edge, edge, Width() - 1 - edge,
+                        Height() - 1 - edge, *cooperativeOwnerColor);
+        }
+
+        if (cooperativeOwnerSlot.has_value())
+        {
+            const std::string ownerSlot = std::to_string(*cooperativeOwnerSlot + 1);
+            constexpr int32_t badgeSize = 0x0f;
+            const int32_t badgeX = Width() - badgeSize - 2;
+            constexpr int32_t badgeY = 2;
+            FillArea(port.Frame(), badgeX, badgeY, badgeSize, badgeSize, *cooperativeOwnerColor);
+            WhiteFont->WriteString(port.Frame(), badgeX + 4, badgeY + 3, ownerSlot.c_str(), -1);
+        }
     }
 }

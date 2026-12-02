@@ -196,6 +196,14 @@ auto MCElemental::HandleWeaponHit(MCWeaponShotInfo& shotInfo, int addMultiplayCh
         return 0;
     }
 
+    // As for a mech or a vehicle, the host tells every guest of the hit. The original multiplayer had no elementals, so
+    // this one never did: in a co-op campaign an elemental's damage and death existed on the host alone, the guests
+    // kept it standing and unhurt, and the host refused every guest order against a unit it already counted dead.
+    if (addMultiplayChunk != 0)
+    {
+        MultiPlayer()->AddWeaponHitChunk(*this, shotInfo, 0);
+    }
+
     CurHealth = static_cast<int32_t>(static_cast<double>(CurHealth) - shotInfo.Damage);
 
     if (CurHealth < 1)
@@ -555,7 +563,7 @@ auto MCElemental::FireWeapon(std::shared_ptr<MCGameObject> target, float targetT
 
             if (DistanceFrom(enemyPosition) < Scenario()->MaxVisualRange)
             {
-                Terrain()->MarkRadiusSeen(Position, Frame.J, 360.0f, Scenario()->FireVisualRange, seenBy);
+                Terrain()->MarkRadiusSeen(Position, Frame.J, 360.0f, Scenario()->FireVisualRange, seenBy, PartId);
                 break;
             }
         }

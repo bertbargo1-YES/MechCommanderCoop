@@ -3,6 +3,31 @@
 #include "logistics/MCLogDialogBox.h"
 
 /// <summary>
+/// Port fix (co-op, code review): whether the OK of a buy/sell box still stands when it is
+/// pressed. The box tests the wallet when it opens and when its arrows are used, never at OK. Nothing can change the
+/// wallet while the box is open in single player; in a co-op campaign a guest's repair bill can, and the host's
+/// purchase then took the shared wallet below zero. A buy (even <paramref name="purchaseType"/>) the wallet no longer
+/// covers is cancelled there; a sale, and every game outside a co-op campaign, stands as before.
+/// </summary>
+constexpr bool MCPurchaseStillCovered(bool cooperativeCampaign, int32_t purchaseType, int32_t unitCost,
+                                      int32_t quantity, int32_t wallet)
+{
+    return !cooperativeCampaign || purchaseType % 2 != 0 || quantity <= 0 || unitCost * quantity <= wallet;
+}
+
+/// <summary>
+/// Port fix (co-op, code review): how many of a spare part a sale takes, given the
+/// <paramref name="quantity"/> chosen in the box and the <paramref name="count"/> in stock when OK is pressed. The box
+/// opens with the count of that moment as its limit; a guest's refit can take the part while the box is open, and the
+/// sale then drove the host's count below zero (the guests refused the sale and kept theirs). Never more than is left.
+/// </summary>
+constexpr int32_t MCSaleQuantityInStock(int32_t quantity, int32_t count)
+{
+    const int32_t left = count > 0 ? count : 0;
+    return quantity < 0 ? 0 : quantity < left ? quantity : left;
+}
+
+/// <summary>
 /// The buy/sell dialog: shows the unit cost, a quantity spinner and the resource points left, and calls
 /// <see cref="PurchaseCallback"/> with the button and the quantity.
 /// </summary>

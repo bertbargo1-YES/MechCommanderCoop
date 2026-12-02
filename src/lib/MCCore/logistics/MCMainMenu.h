@@ -28,5 +28,17 @@ void Cancel();
 /// <summary>Leaves the session (multiplayer) and goes back to the main menu; from a lobby launch, the game quits.</summary>
 void DoExit();
 
+/// <summary>Host of a co-op session: starts a new original campaign for the whole party (the campaign's start file loaded and sent to every guest).</summary>
+void StartNewCooperativeCampaign();
+
+/// <summary>Host of a co-op session: the New Campaign button's answer: asks for confirmation, then <see cref="StartNewCooperativeCampaign"/>.</summary>
+void CheckNewCooperativeCampaign();
+
+/// <summary>Host of a co-op session: starts a new expansion (MCX) campaign for the whole party, as <see cref="StartNewCooperativeCampaign"/> does the original one.</summary>
+void StartNewCooperativeMcxCampaign();
+
+/// <summary>Host of a co-op session: the MCX button's answer: asks for confirmation, then <see cref="StartNewCooperativeMcxCampaign"/>.</summary>
+void CheckNewCooperativeMcxCampaign();
+
 /// <summary>The exit button: asks for confirmation, then <see cref="DoExit"/>.</summary>
 void CheckExit();

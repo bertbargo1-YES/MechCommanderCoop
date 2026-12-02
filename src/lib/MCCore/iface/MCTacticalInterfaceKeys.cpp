@@ -12,6 +12,7 @@
 #include "object/MCForces.h"
 #include "object/MCGroundVehicle.h"
 #include "object/MCMover.h"
+#include "object/MCMoverGameSystem.h"
 #include "object/MCMoverGroup.h"
 #include "object/MCObjectQueue.h"
 #include "object/MCObjectSystem.h"
@@ -192,6 +193,21 @@ auto MCTacticalInterface::HandleKeyDown(MCGuiEvent& event) -> void
 
     if (Scenario() != nullptr)
     {
+        // Port addition: Ctrl+Alt+F1/F2/F3 in a co-op campaign mission arms (or, pressed again, disarms) handing the next
+        // unit of yours that is clicked to co-op player 1/2/3. Nothing else uses these keys with Ctrl and Alt.
+        if (event.CtrlKey != 0 && event.AltKey != 0 && scanCode >= 0x3b && scanCode <= 0x3d &&
+            ToggleHandOverArm(scanCode - 0x3b))
+        {
+            return;
+        }
+
+        // Port addition: the show-ranges key held (Q by default, no modifier) shows the selected movers' attack range
+        // rings; letting go hides them (HandleKeyUp).
+        if (is(MCKeyCommand::ShowRanges))
+        {
+            ShowWeaponRanges = true;
+        }
+
         if ((event.CtrlKey != 0 && (scanCode == 0x1d || scanCode == 0x11d)) || is(MCKeyCommand::ForcedOrder) ||
             is(MCKeyCommand::ForcedRun) || is(MCKeyCommand::ForcedJump) || is(MCKeyCommand::ForcedOrderAlternate))
         {
@@ -279,18 +295,22 @@ auto MCTacticalInterface::HandleKeyDown(MCGuiEvent& event) -> void
         }
         else if (MultiPlayer() != nullptr && is(MCKeyCommand::Chat))
         {
-            // The chat line.
-            TacMapShown = false;
-
-            if (tacMap != nullptr && Scenario() != nullptr && EventsToMissionResultsScreen == 0 && GameAsked == 0)
+            // The chat line. Port: a cooperative campaign mission has no chat (its bottom page is the salvage list,
+            // which keeps its own key), so the chat key does nothing there.
+            if (!MultiPlayer()->CooperativeCampaign)
             {
-                ShowTacticalMapPage(MCTacmapPage::Salvage);
-                const std::shared_ptr<MCGuiObject> chatInput = tacMap->ChatWindow->ChatInput;
+                TacMapShown = false;
 
-                if (GuiSystem().TextObject() != chatInput)
+                if (tacMap != nullptr && Scenario() != nullptr && EventsToMissionResultsScreen == 0 && GameAsked == 0)
                 {
-                    GuiSystem().SetText(chatInput);
-                    FirstReturn = true;
+                    ShowTacticalMapPage(MCTacmapPage::Salvage);
+                    const std::shared_ptr<MCGuiObject> chatInput = tacMap->ChatWindow->ChatInput;
+
+                    if (GuiSystem().TextObject() != chatInput)
+                    {
+                        GuiSystem().SetText(chatInput);
+                        FirstReturn = true;
+                    }
                 }
             }
         }
@@ -499,6 +519,11 @@ auto MCTacticalInterface::HandleKeyUp(MCGuiEvent& event) -> void
 
     key = WithModifiers(key, event);
 
+    if ((key & ~(KeyShift | KeyCtrl | KeyAlt)) == (Key(MCKeyCommand::ShowRanges) & ~(KeyShift | KeyCtrl | KeyAlt)))
+    {
+        ShowWeaponRanges = false;
+    }
+
     if (IsForcedOrderKey(*this, scanCode, key))
     {
         ForcingOrder = false;
@@ -560,6 +585,7 @@ auto MCTacticalInterface::ReleaseScrollKeys() -> void
 {
     ScrollKeysHeld = {};
     TacScrollKeysHeld = {};
+    ShowWeaponRanges = false;
     ScrollDirection = -1;
     TacScrollDirection = -1;
 }

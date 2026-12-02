@@ -240,7 +240,10 @@ auto MCStatusChunk::Unpack() -> void
         switch (TargetType)
         {
             case 1:
-                TargetId = static_cast<int32_t>(bits >> 8 & 0x1f);
+                TargetId = static_cast<int32_t>(bits >> 8 &
+                                                (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign
+                                                     ? MCMPCampaignMoverRoster::IndexMask
+                                                     : 0x1f));
                 break;
             case 2:
             {

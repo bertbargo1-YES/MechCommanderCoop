@@ -26,7 +26,7 @@ enum class MCTacmapPage : int32_t
     Info = 1,
     /// <summary>The mission objectives.</summary>
     Mission = 2,
-    /// <summary>The salvage list, or the chat window in multiplayer.</summary>
+    /// <summary>The salvage list, or the chat window in standard multiplayer.</summary>
     Salvage = 3
 };
 
@@ -92,6 +92,52 @@ private:
 /// The tactical map: the MFD in the corner of the mission screen, with the revealed map, the units, the command
 /// palette, the support buttons, and the info/mission/salvage (or chat) pages.
 /// </summary>
+/// <summary>
+/// Port (co-op): the map pings shown on this player's tactical map, its own and the other players'. Each shows for
+/// <see cref="LifetimeMs"/> of wall-clock time (a host pause does not hold it); at most <see cref="MaxPings"/> at once,
+/// the oldest giving way.
+/// </summary>
+class MCMapPings
+{
+public:
+    /// <summary>How long a ping shows: ten seconds (user, 2026-11-20).</summary>
+    static constexpr uint32_t LifetimeMs = 10000;
+    /// <summary>The most pings shown at once.</summary>
+    static constexpr size_t MaxPings = 12;
+
+    struct Ping
+    {
+        float X = 0.0f;
+        float Y = 0.0f;
+        /// <summary>MCPort::Milliseconds() when it was placed.</summary>
+        uint32_t PlacedMs = 0;
+    };
+
+    /// <summary>Adds a ping at world (<paramref name="x"/>, <paramref name="y"/>) placed at <paramref name="nowMs"/>.</summary>
+    void Add(float x, float y, uint32_t nowMs)
+    {
+        if (Items.size() >= MaxPings)
+        {
+            Items.erase(Items.begin());
+        }
+
+        Items.push_back({x, y, nowMs});
+    }
+
+    /// <summary>Drops the pings older than <see cref="LifetimeMs"/> at <paramref name="nowMs"/> and returns the rest.</summary>
+    std::span<const Ping> Live(uint32_t nowMs)
+    {
+        // The age as a signed difference: right across the millisecond counter's wrap, and a ping stamped after
+        // nowMs (never older than nothing) stays.
+        std::erase_if(Items, [nowMs](const Ping& ping)
+                      { return static_cast<int32_t>(nowMs - ping.PlacedMs) >= static_cast<int32_t>(LifetimeMs); });
+        return Items;
+    }
+
+private:
+    std::vector<Ping> Items;
+};
+
 /// <remarks>
 /// Made by <see cref="MCTerrain::Load"/> (<see cref="TacticalMap"/>). Rectangles are (left, top, right, bottom) in the
 /// MFD's coordinates.
@@ -248,6 +294,8 @@ public:
     tagRECT ZoomOutRect{};
     /// <summary>The map area (6, 0x22, 0x87, 0xa3).</summary>
     tagRECT MapRect{};
+    /// <summary>Port (co-op): the map pings shown on the map page (Shift+right-click places one).</summary>
+    MCMapPings Pings;
     /// <summary>A text page's click areas, placed by SetDisplayType: the scroll-up button, the scroll-down one, the
     /// track between.</summary>
     std::array<tagRECT, 3> PageRects{};
@@ -373,7 +421,10 @@ public:
     /// <summary>Port: set once the timer has been written.</summary>
     bool MapTimeShown = false;
 
-    /// <summary>Background of the salvage page: mfdswn01.tga in multiplayer, the mission one in single player.</summary>
+    /// <summary>
+    /// Background of the salvage page: mfdswn01.tga (the chat's page) in a multiplayer match; the mission page's in
+    /// single player and, port, in a co-op campaign, whose salvage tab lists salvage too.
+    /// </summary>
     MCGuiPort& SalvageBackground() const
     {
         return _OwnedSalvageBackground != nullptr ? *_OwnedSalvageBackground : *MissionBackground;
@@ -398,6 +449,9 @@ private:
 
     /// <summary>Draws the map page: the timer, the map, the fog of war, the camera views and the objects.</summary>
     void DrawMapPage();
+
+    /// <summary>Port (co-op): draws the live map pings, a yellow dot each.</summary>
+    void DrawPings();
 
     /// <summary>The background of the salvage page, owned in multiplayer.</summary>
     MCGuiOwned<MCGuiPort> _OwnedSalvageBackground;

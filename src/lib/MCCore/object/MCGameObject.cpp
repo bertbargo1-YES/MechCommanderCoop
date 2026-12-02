@@ -12,6 +12,7 @@
 
 std::array<int32_t, 9> ObjCellArray = {};
 float BlockCaptureRange = 0.0f;
+bool DisplayAllContacts = false;
 
 namespace
 {

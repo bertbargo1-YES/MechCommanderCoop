@@ -78,3 +78,21 @@ auto MCByteFlag::GetFlag(uint32_t r, uint32_t c) const -> bool
 
     return false;
 }
+
+auto MCByteFlag::CountSet() const -> uint32_t
+{
+    const std::span<uint8_t> grid = Data().first(static_cast<size_t>(_Rows) * _Columns);
+    return static_cast<uint32_t>(std::ranges::count(grid, uint8_t{0xff}));
+}
+
+auto MCByteFlag::Checksum() const -> uint32_t
+{
+    uint32_t hash = 2166136261u;
+
+    for (const uint8_t flag : Data().first(static_cast<size_t>(_Rows) * _Columns))
+    {
+        hash = (hash ^ flag) * 16777619u;
+    }
+
+    return hash;
+}

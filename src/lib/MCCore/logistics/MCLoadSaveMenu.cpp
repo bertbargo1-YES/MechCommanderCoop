@@ -121,6 +121,26 @@ void LoadGame()
     }
 
     std::string fileName = pane->Files[pane->SelectedFile].Name;
+
+    if (MCLogistics::HostsCooperativeSession())
+    {
+        // The host's party is waiting in its logistics screens: the save replaces the shared company for everyone.
+        std::string error;
+        const bool loaded = GlobalLog()->LoadCooperativeCampaignInSession(fileName, ".sav", false, error);
+
+        if (!error.empty())
+        {
+            ShowMenuMessage(error);
+        }
+
+        if (loaded)
+        {
+            SoundSystem()->PlayDigitalMusic(0x16, true);
+        }
+
+        return;
+    }
+
     SoundSystem()->StopDigitalMusic();
     GlobalLog()->BriefingScreen->BriefingBox.reset();
     const bool campaign = !LoadingSolo;

@@ -7,6 +7,7 @@
 #include "iface/MCTacticalInterface.h"
 #include "logistics/MCConnectMenu.h"
 #include "main/MCGameStrings.h"
+#include "network/MCMultiPlayer.h"
 #include "object/MCForces.h"
 #include "sound/MCSoundSystem.h"
 #include "terrain/MCTacticalMap.h"
@@ -35,16 +36,29 @@ namespace
 
 auto MCStrikesLeft(int32_t commandId) -> std::optional<int32_t>
 {
+    // Campaign co-op: every client shows the host's shared pool, not its own commander's (empty) allotment.
+    std::shared_ptr<MCCommander> commander = HomeCommander();
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    if (multiplayer != nullptr && multiplayer->CooperativeCampaign && multiplayer->TacticalSupportCommanderId >= 0 &&
+        multiplayer->TacticalSupportCommanderId < NumCommanders())
+    {
+        if (std::shared_ptr<MCCommander> shared = CommanderById(multiplayer->TacticalSupportCommanderId);
+            shared != nullptr)
+        {
+            commander = std::move(shared);
+        }
+    }
+
     switch (commandId)
     {
         case StrikeSensor:
-            return HomeCommander()->NumSensorStrikes;
+            return commander->NumSensorStrikes;
         case StrikeLarge:
-            return HomeCommander()->NumLargeStrikes;
+            return commander->NumLargeStrikes;
         case StrikeSmall:
-            return HomeCommander()->NumSmallStrikes;
+            return commander->NumSmallStrikes;
         case StrikeCameraDrone:
-            return HomeCommander()->NumCameraDrones;
+            return commander->NumCameraDrones;
         default:
             return std::nullopt;
     }
@@ -61,9 +75,16 @@ auto MCArtilleryButton::Init(int32_t xPos, int32_t yPos, int32_t w, int32_t h, s
 
 auto MCArtilleryButton::Draw() -> void
 {
-    if (const std::optional<int32_t> before = MCStrikesLeft(CommandId); before.has_value())
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    if (multiplayer != nullptr && !multiplayer->CanUseTacticalSupport())
     {
-        Disabled = *before < 1 ? -1 : false;
+        Disabled = true;
+        Armed = false;
+        KeyArmed = false;
+    }
+    else if (const std::optional<int32_t> before = MCStrikesLeft(CommandId); before.has_value())
+    {
+        Disabled = *before < 1;
     }
 
     MCGuiButton::Draw();
@@ -93,6 +114,19 @@ auto MCArtilleryButton::Draw() -> void
 auto MCArtilleryButton::HandleEvent(MCGuiEvent& event) -> void
 {
     const std::shared_ptr<MCTacticalMap> map = TacticalMap();
+
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    if (multiplayer != nullptr && !multiplayer->CanUseTacticalSupport())
+    {
+        Armed = false;
+        KeyArmed = false;
+        if (GuiSystem().Grabs(*this))
+        {
+            GuiSystem().Release();
+        }
+        Disabled = true;
+        return;
+    }
 
     if (Disabled != 0)
     {

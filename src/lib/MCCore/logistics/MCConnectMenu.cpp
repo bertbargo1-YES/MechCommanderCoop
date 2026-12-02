@@ -797,6 +797,15 @@ void ReadyRoomPlayerListHandleEvent(MCGuiObject& object, MCGuiEvent& event)
     list.Clear();
     const auto& players = manager->GetPlayers(session);
 
+    // Port (user request, 2026-11-20): above the players, what a command-line (co-op) start is doing: waiting for a
+    // named player, starting, or given up. This screen is the plain multiplayer one, and a start that took 12 s was
+    // taken for the PvP lobby.
+    if (const std::string notice = MPConfiguredMatchNotice(); !notice.empty())
+    {
+        list.PrintWrapped(notice, 0x1f, -1);
+        list.PrintBlank(0x1f);
+    }
+
     // Each player, with the ping outside a DirectPlay lobby launch.
     for (const auto& player : players)
     {

@@ -7,13 +7,18 @@
 #include "logistics/MCCompInventoryBlock.h"
 #include "logistics/MCLogRows.h"
 #include "logistics/MCMechRepairBlock.h"
+#include "linkup/MCFidpPlayer.h"
+#include "linkup/MCSessionManager.h"
 #include "logistics/MCPurchaseDlg.h"
 #include "logistics/MCPurchaseScreen.h"
 #include "logistics/MCRepairScreen.h"
 #include "logistics/MCTicker.h"
 #include "logistics/MCUnitLimits.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCLogistics.h"
+#include "main/MCLogisticsShared.h"
 #include "main/MCGameStrings.h"
+#include "network/MCMultiPlayer.h"
 #include "object/MCMasterComponent.h"
 #include "vfx/MCVfxFunctions.h"
 
@@ -86,6 +91,11 @@ auto MCMechInventoryBlock::DrawRow(MCLogPort& port, int32_t top) -> void
     {
         DiagramPort->CopyTo(port.Frame(), 5, top + 2, true);
     }
+
+    if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+    {
+        DrawCooperativeOwnerMarker(port.Frame(), 0, top, 0xad, 0x2b, mech->CooperativeOwnerSlot, 0x9a, 2);
+    }
 }
 
 auto MCMechInventoryBlock::DrawInfo(MCLogPort& port) -> void
@@ -141,6 +151,16 @@ auto MCMechInventoryBlock::OfferSale() -> void
 auto MCMechInventoryBlock::OnSellConfirmed(int32_t result) const -> void
 {
     std::shared_ptr<MCLogMech> sold = Mech();
+    if (sold == nullptr)
+    {
+        return;
+    }
+
+    // In a co-op campaign only the host sells (any unit, whoever it is assigned to); a guest's sale is a cancel.
+    if (!GlobalLog()->CanSellCooperatively())
+    {
+        result = 0;
+    }
 
     if (result == 0)
     {
@@ -151,9 +171,19 @@ auto MCMechInventoryBlock::OnSellConfirmed(int32_t result) const -> void
         return;
     }
 
+    const uint32_t unitID = sold->CooperativeMechID;
+    ReturnComponentsToSpares(*sold);
+    MCPurchaseScreen::CreateCompInvBlock();
+    GlobalLog()->RemoveSoldMech(sold);
+    ResourcePoints -= GlobalLog()->PurchaseDialog->UnitCost;
+    GlobalLog()->BroadcastCampaignSale(MCCampaignPurchaseKind::Mech, unitID, 0, 1, {});
+}
+
+auto MCMechInventoryBlock::ReturnComponentsToSpares(const MCLogMech& sold) -> void
+{
     MCInventoryList& spares = *GlobalLog()->ComponentInventory;
 
-    for (const std::shared_ptr<MCLogInventoryItem>& item : sold->Inventory->Items)
+    for (const std::shared_ptr<MCLogInventoryItem>& item : sold.Inventory->Items)
     {
         uint8_t masterID = item->MasterID;
         MCComponentForm form = MasterComponentList[masterID].Form;
@@ -181,22 +211,82 @@ auto MCMechInventoryBlock::OnSellConfirmed(int32_t result) const -> void
             ++stockItem->Count;
         }
     }
-
-    MCPurchaseScreen::CreateCompInvBlock();
-    int32_t index = GlobalLog()->ForceMechList->GetMechIndex(sold);
-    GlobalLog()->ForceMechList->RemoveMech(static_cast<uint8_t>(index));
-    GlobalLog()->ReorderMechs();
-    ResourcePoints -= GlobalLog()->PurchaseDialog->UnitCost;
 }
 
 auto MCMechInventoryBlock::HandleEvent(MCGuiEvent& event) -> void
 {
+    const std::shared_ptr<MCLogMech> mech = Mech();
+
+    // The host reassigns a reserve mech's owner with Shift+right-click on the Mech Bay's mech list, as on the force
+    // rows, without moving it into the force first. Assigning is the host's job whoever owns the mech, so this runs
+    // before the edit gate; the matching right-button-up must not also pick the mech up or put it in the force.
+    {
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        static bool swallowRightUpAfterCycle = false;
+
+        if (multiplayer != nullptr && multiplayer->CooperativeCampaign && multiplayer->IsHost && mech != nullptr &&
+            OnRepairScreen())
+        {
+            if (event.Type == MCGuiEventType::RightButtonUp && swallowRightUpAfterCycle)
+            {
+                swallowRightUpAfterCycle = false;
+                return;
+            }
+
+            if (event.Type == MCGuiEventType::RightButtonDown)
+            {
+                swallowRightUpAfterCycle = false;
+            }
+
+            if (event.Type == MCGuiEventType::RightButtonDown && event.ShiftKey != 0)
+            {
+                const uint32_t previousOwner = mech->CooperativeOwnerID;
+                const bool reassigned = GlobalLog()->CycleCooperativeUnitOwner(*mech);
+                swallowRightUpAfterCycle = true;
+                LogCooperativeCampaignDiagnostic(std::format(
+                    "MCLogistics: Mech Bay reserve shift-right-click assignment stableId={} profile={} owner={} -> "
+                    "{} result={}",
+                    mech->CooperativeMechID, mech->FileName, previousOwner, mech->CooperativeOwnerID,
+                    reassigned ? "applied" : "rejected"));
+                return;
+            }
+        }
+    }
+
+    // On the purchase screen the row can only be dragged to sell, which is the host's call whoever the mech is
+    // assigned to; on the Mech Bay only the assigned player edits it.
+    const bool canEdit = mech == nullptr || (OnPurchaseScreen() ? GlobalLog()->CanSellCooperatively()
+                                                                : GlobalLog()->CanEditCooperativeUnit(*mech));
+    if (!canEdit && event.Type != MCGuiEventType::MouseMove)
+    {
+        // Port (co-op diagnostic): this also swallows the drop of the mech in hand (MCLogReadOnlyRowIgnoredDragClick).
+        MCLogReadOnlyRowIgnoredDragClick(*this, event, "reserve mech",
+                                         std::format("stableId {} {}", mech->CooperativeMechID, mech->FileName),
+                                         mech->CooperativeOwnerID);
+        return;
+    }
+
     if (!PreHandleEvent(MechDrag, event))
     {
         return;
     }
 
     std::shared_ptr<MCLogInvScreen> screen = Screen();
+
+    if (!canEdit)
+    {
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        if (mech != nullptr && multiplayer != nullptr && multiplayer->SessionManager != nullptr && event.Key == 0)
+        {
+            const std::shared_ptr<MCFidpPlayer> assigned =
+                multiplayer->SessionManager->GetPlayer(mech->CooperativeOwnerID);
+            if (assigned != nullptr)
+            {
+                GlobalLog()->Ticker->SetString(std::format("Assigned to {}. Read-only.", assigned->Name));
+            }
+        }
+        return;
+    }
 
     if (MechDrag.Idle())
     {
@@ -241,6 +331,12 @@ auto MCMechInventoryBlock::HandleEvent(MCGuiEvent& event) -> void
         GlobalLog()->RepairScreen->UnitPane->AddChild(Mech()->RepairBlock);
         GlobalLog()->RepairScreen->AddMechToList(*Mech());
         GlobalLog()->RepairScreen->SelectMech(Mech());
+        if (!GlobalLog()->SyncCooperativeMechForceAssignment(*Mech(), true))
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCLogistics: failed to synchronize reserve-to-force move stableId={} profile={}",
+                Mech()->CooperativeMechID, Mech()->FileName));
+        }
     };
 
     switch (event.Type)

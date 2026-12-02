@@ -5,6 +5,7 @@
 #include "iface/MCTacticalInterface.h"
 #include "iface/MCCommandParser.h"
 #include "lib/MCFatal.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCMissionGlobals.h"
 #include "network/MCMultiPlayer.h"
 #include "object/MCBuilding.h"
@@ -261,8 +262,8 @@ auto MCTacticalOrder::Pack() -> void
     // First word: code (5 bits, 0x1f for a Guard on a point), origin, unit order, group flags, point mover, attack
     // type and method, aim location.
     uint32_t header = static_cast<uint32_t>(AttackParams.Method) << 2 | static_cast<uint32_t>(AttackParams.Type);
-    header = header << 4 | static_cast<uint32_t>(static_cast<int32_t>(PointLocalMoverId));
-    header = header << 12 | GroupFlags;
+    header = header << 4 | (static_cast<uint32_t>(static_cast<int32_t>(PointLocalMoverId)) & 0xf);
+    header = header << 12 | (GroupFlags & 0xfff);
     header = header << 1 | (UnitOrder != 0 ? 1u : 0u);
     header = header << 2 | static_cast<uint32_t>(Origin);
     header = header << 5;
@@ -384,7 +385,10 @@ auto MCTacticalOrder::Unpack() -> void
                 if (MultiPlayer() != nullptr)
                 {
                     // Issue #25: an index past the roster (from another machine's order) is no target.
-                    Target = MultiPlayer()->RosterMover(static_cast<int32_t>(objectBits & 0x1f));
+                    const uint32_t indexMask = MultiPlayer()->CooperativeCampaign
+                                                   ? MCMPCampaignMoverRoster::IndexMask
+                                                   : 0x1f;
+                    Target = MultiPlayer()->RosterMover(static_cast<int32_t>(objectBits & indexMask));
                 }
 
                 return;
@@ -521,11 +525,91 @@ auto MCTacticalOrder::DelayOver(bool laterThanNone) -> bool
     return true;
 }
 
+namespace
+{
+    /// <summary>
+    /// Port diagnostic (co-op host): a line when a mover the players do not command is given, or goes on with, an order
+    /// that is a new one: the order's code, origin (1 a commander or the mission's script, 2 the pilot itself), goal and
+    /// target, and where the mover is. A mover's repeat of the same order is not logged again for 30 seconds. The
+    /// 2026-11-16 session's enemies stood by a bridge for minutes and a group walked to the map border (MIS0404), and the
+    /// log could not say what they had been told.
+    /// </summary>
+    void LogCooperativeAiOrder(MCTacticalOrder& order, MCMover& vehicle)
+    {
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+
+        if (multiplayer == nullptr || !multiplayer->CooperativeCampaign || !multiplayer->IsHost ||
+            !multiplayer->InMission || order.Origin == MCOrderOrigin::Player ||
+            (vehicle.CommanderId >= 0 && vehicle.CommanderId <= 2))
+        {
+            return;
+        }
+
+        struct Seen
+        {
+            int32_t Code = -1;
+            int32_t GoalX = 0;
+            int32_t GoalY = 0;
+            int32_t Target = -1;
+            float When = -1.0e9f;
+            /// <summary>Orders that were different but came too soon after the last line, and were not logged.</summary>
+            int32_t Suppressed = 0;
+        };
+
+        static std::unordered_map<int32_t, Seen> seen;
+        static float lastClock = 0.0f;
+        static uint32_t lastMission = 0;
+
+        // A new mission (or the scenario clock running back): begin again.
+        if (CooperativeDiagnosticMissionChanged(lastMission) || ScenarioTime < lastClock)
+        {
+            seen.clear();
+        }
+
+        lastClock = ScenarioTime;
+        const MCVector3D goal = order.GetWayPoint(0);
+        const std::shared_ptr<MCGameObject> target = LockObject(order.Target);
+        Seen now;
+        now.Code = static_cast<int32_t>(order.Code);
+        now.GoalX = static_cast<int32_t>(goal.X) / 32;
+        now.GoalY = static_cast<int32_t>(goal.Y) / 32;
+        now.Target = target != nullptr ? target->PartId : -1;
+        now.When = ScenarioTime;
+        Seen& before = seen[vehicle.PartId];
+
+        // The same order again within 30 s is not news.
+        if (before.Code == now.Code && before.GoalX == now.GoalX && before.GoalY == now.GoalY &&
+            before.Target == now.Target && ScenarioTime - before.When < 30.0f)
+        {
+            return;
+        }
+
+        // A different order within 2 s of the last line is counted, not logged (an AI that flips between orders every
+        // frame cannot flood the log), and the count goes on the next line, so a gap in the record is never silent.
+        if (ScenarioTime >= before.When && ScenarioTime - before.When < 2.0f)
+        {
+            ++before.Suppressed;
+            return;
+        }
+
+        now.Suppressed = 0;
+        const int32_t suppressed = before.Suppressed;
+        before = now;
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP_AI;event=order;t={:.0f};part={};name={};commander={};origin={};code={};goal=({:.0f},{:.0f});target={};"
+            "at=({:.0f},{:.0f});suppressed={}",
+            ScenarioTime, vehicle.PartId, vehicle.DebugStatus, static_cast<int32_t>(vehicle.CommanderId),
+            static_cast<int32_t>(order.Origin), now.Code, goal.X, goal.Y, now.Target, vehicle.GetPosition().X,
+            vehicle.GetPosition().Y, suppressed));
+    }
+}
+
 auto MCTacticalOrder::Execute(MCMechWarrior& pilot, int32_t& message) -> int32_t
 {
     int32_t result = 0;
     const auto vehicle = std::static_pointer_cast<MCMover>(LockObject(pilot.Vehicle));
     message = -1;
+    LogCooperativeAiOrder(*this, *vehicle);
 
     // A new order ends any refit the vehicle was part of.
     if (LockObject(vehicle->RefitBuddy) != nullptr)
@@ -845,8 +929,11 @@ auto MCTacticalOrder::Execute(MCMechWarrior& pilot, int32_t& message) -> int32_t
 
             result = 1;
 
-            if (LockObject(Target) == nullptr || LockObject(Target)->ObjectClass != MCObjectClass::BattleMech ||
-                std::static_pointer_cast<MCMover>(LockObject(Target))->NeedsRefit(0) == 0)
+            // A mech, or a company vehicle (NeedsRefit decides).
+            if (LockObject(Target) == nullptr ||
+                (LockObject(Target)->ObjectClass != MCObjectClass::BattleMech &&
+                 LockObject(Target)->ObjectClass != MCObjectClass::GroundVehicle) ||
+                std::static_pointer_cast<MCMover>(LockObject(Target))->NeedsRefit(vehicle->AmmoTruck | RefitByTruck) == 0)
             {
                 break;
             }
@@ -883,8 +970,7 @@ auto MCTacticalOrder::Execute(MCMechWarrior& pilot, int32_t& message) -> int32_t
             const auto bay = std::static_pointer_cast<MCTreeBuilding>(LockObject(Target));
 
             if (bay->GetRefitPoints() > 0.0f && LockObject(bay->RefitBuddy) == nullptr &&
-                ((vehicle->ObjectClass == MCObjectClass::BattleMech && bay->MechBay == 1) ||
-                 (vehicle->ObjectClass == MCObjectClass::GroundVehicle && bay->MechBay == 0)))
+                RefitBaySuits(*vehicle, bay->MechBay))
             {
                 int32_t tileR = 0;
                 int32_t tileC = 0;
@@ -1192,7 +1278,28 @@ auto MCTacticalOrder::CaptureStatus(MCMechWarrior& pilot) const -> bool
                 TacticalMap()->AddSalvage(prize);
             }
 
-            pilot.RadioMessage(MCRadioMessageType::CapturedVehicle, 1);
+            const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+            const bool cooperativeCapture = multiplayer != nullptr && multiplayer->CooperativeCampaign;
+            if (cooperativeCapture && multiplayer->IsHost)
+            {
+                multiplayer->SendCampaignCrateCapture(*prize, vehicle->PartId,
+                                                       std::to_underlying(MCRadioMessageType::CapturedVehicle));
+            }
+            if (!cooperativeCapture)
+            {
+                pilot.RadioMessage(MCRadioMessageType::CapturedVehicle, 1);
+            }
+            else if (multiplayer->IsHost)
+            {
+                pilot.RadioMessage(MCRadioMessageType::CapturedVehicle, 0);
+                if (!pilot.UnderHomeCommand())
+                {
+                    if (const std::shared_ptr<MCRadio> radio = pilot.Radio.lock())
+                    {
+                        radio->PlayMessage(MCRadioMessageType::CapturedVehicle);
+                    }
+                }
+            }
             return true;
         }
 
@@ -1231,7 +1338,28 @@ auto MCTacticalOrder::CaptureStatus(MCMechWarrior& pilot) const -> bool
                 }
             }
 
-            pilot.RadioMessage(MCRadioMessageType::CapturedBuilding, 1);
+            const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+            const bool cooperativeCapture = multiplayer != nullptr && multiplayer->CooperativeCampaign;
+            if (cooperativeCapture && multiplayer->IsHost)
+            {
+                multiplayer->SendCampaignCrateCapture(*prize, vehicle->PartId,
+                                                       std::to_underlying(MCRadioMessageType::CapturedBuilding));
+            }
+            if (!cooperativeCapture)
+            {
+                pilot.RadioMessage(MCRadioMessageType::CapturedBuilding, 1);
+            }
+            else if (multiplayer->IsHost)
+            {
+                pilot.RadioMessage(MCRadioMessageType::CapturedBuilding, 0);
+                if (!pilot.UnderHomeCommand())
+                {
+                    if (const std::shared_ptr<MCRadio> radio = pilot.Radio.lock())
+                    {
+                        radio->PlayMessage(MCRadioMessageType::CapturedBuilding);
+                    }
+                }
+            }
             return true;
         }
 
@@ -1298,12 +1426,21 @@ auto MCTacticalOrder::RefitStatus(MCMechWarrior& pilot) -> bool
 
                 if (MultiPlayer() != nullptr)
                 {
-                    const int32_t shotType = -5 - (truck.AmmoTruck != 0 ? 1 : 0);
+                    const int32_t shotType = truck.AmmoTruck != 0 ? AmmoTruckBurnCause : RefitTruckBurnCause;
                     MCWeaponShotInfo shot;
                     shot.Init(nullptr, shotType, pointsUsed, 4, 0.0f);
                     MultiPlayer()->AddWeaponHitChunk(*refitter, shot, 0);
                     shot.Init(nullptr, shotType, pointsUsed, 0, 0.0f);
                     MultiPlayer()->AddWeaponHitChunk(*refitee, shot, 1);
+
+                    // Done with the unit: the other machines bring it to full too, so the quarter points their rounds
+                    // were rounded to cannot leave it a round or a point short (and the refit cursor on it).
+                    if (finished != 0)
+                    {
+                        shot.Init(nullptr, RefitFinishCause,
+                                  truck.AmmoTruck != 0 ? RefitFinishAmmoOnly : RefitFinishAll, 0, 0.0f);
+                        MultiPlayer()->AddWeaponHitChunk(*refitee, shot, 1);
+                    }
                 }
 
                 Stage = static_cast<uint8_t>(Stage + finished);

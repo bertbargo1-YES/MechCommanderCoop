@@ -97,6 +97,25 @@ public:
     void ActivateMech(int32_t partId) const;
     /// <summary>Drops a (dead) mover from the selection, its lance's selection and the parser.</summary>
     void RemoveMech(int32_t partId);
+    /// <summary>
+    /// A co-op unit this player no longer commands (handed to another player): out of the selection, the parser and
+    /// the mech bar, which closes up.
+    /// </summary>
+    void RemoveHandedOverMech(int32_t partId);
+    /// <summary>
+    /// Ctrl+Alt+F1/F2/F3 in a running co-op mission: arms handing the next unit of yours that is clicked to co-op
+    /// player 1/2/3 (the cursor is a star meanwhile), or, pressed again for the player already armed, disarms.
+    /// </summary>
+    /// <returns>False when this is not a co-op campaign mission (the key is then no business of this); true when it
+    /// was taken, even if it refused to arm (yourself, or a player who is not there: the error click).</returns>
+    bool ToggleHandOverArm(int32_t player);
+    /// <summary>Armed: a click on the map. One of your own units under the mouse is handed over; anything else is the error click.</summary>
+    void HandOverClicked(MCGuiEvent& event);
+    /// <summary>Armed: hands <paramref name="mover"/> to the armed player and disarms (the error click if it cannot).</summary>
+    void HandOverMover(MCMover& mover);
+    /// <summary>A co-op unit this player now commands (handed over by another): an icon in lance <paramref name="lance"/>.</summary>
+    /// <returns>False when the bar had no room.</returns>
+    bool AddHandedOverMech(int32_t partId, int32_t lance, bool active);
     /// <summary>Redraws the mech bar.</summary>
     void UpdateInterface() const;
 
@@ -132,10 +151,11 @@ public:
     /// <summary>
     /// Calls an artillery strike of <paramref name="strikeType"/> at <paramref name="position"/> (or at
     /// <paramref name="target"/>'s): for the home commander's team when <paramref name="forCommander"/>, else for the
-    /// Inner Sphere (or the clans with <paramref name="forClans"/>); in multiplayer it goes over the network.
+    /// Inner Sphere (or the clans with <paramref name="forClans"/>); in multiplayer it goes over the network. A
+    /// nonnegative <paramref name="commanderOverride"/> selects an explicit commander for an authoritative script call.
     /// </summary>
     static void CallStrike(int32_t strikeType, std::optional<MCVector3D> position, std::shared_ptr<MCGameObject> target,
-                           bool forCommander, bool forClans, float delay);
+                           bool forCommander, bool forClans, float delay, int32_t commanderOverride = -1);
     /// <summary>Hides the twelve floating tags.</summary>
     void HideTags();
     /// <summary>Makes the selected <paramref name="movers"/> lance <paramref name="groupId"/> and relinks their icons.</summary>
@@ -219,6 +239,11 @@ public:
     bool CaptureBlocked = false;
     /// <summary>The cursor's direction variant, from <see cref="SetCursorOffset"/>.</summary>
     int32_t CursorOffset = 0;
+    /// <summary>
+    /// The co-op player (0-2) the next click on one of your own units hands it to (see <see cref="ToggleHandOverArm"/>),
+    /// or -1 when nothing is armed. The cursor is a star while it is set.
+    /// </summary>
+    int32_t HandOverArmed = -1;
     std::unique_ptr<MCCommandParser> CommandParser;
     MCGuiOwned<MCMechBar> MechBar;
     /// <summary>Icons of movers not on the mech bar (<see cref="AddMech"/> off the bar).</summary>

@@ -61,4 +61,17 @@ public:
 
     /// <summary>Frees the drag icon, if any.</summary>
     static void Remove();
+
+private:
+    /// <summary>Port (co-op diagnostic): whether this icon's "left behind" line has been written.</summary>
+    bool LeftBehindLogged = false;
 };
+
+/// <summary>
+/// Port (co-op diagnostic): call where a logistics row turns an event away because its unit is not this player's to
+/// edit. When <paramref name="row"/> holds the mouse grab (its pilot, mech or vehicle in hand) and the event is a
+/// mouse button, it logs it: such a row swallows the drop and every click after it, so nothing puts the drag down. Read
+/// in the code as a candidate for the icons stuck to the cursor on host and guest (2026-11-22); not yet seen in a log.
+/// </summary>
+void MCLogReadOnlyRowIgnoredDragClick(const MCGuiObject& row, const MCGuiEvent& event, std::string_view rowKind,
+                                      std::string_view unit, uint32_t ownerId);

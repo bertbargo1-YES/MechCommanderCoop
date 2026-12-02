@@ -6,6 +6,7 @@
 #include "appear/MCAppearanceType.h"
 #include "iface/MCTacticalInterface.h"
 #include "lib/MCFatal.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCMissionGlobals.h"
 #include "mission/MCScenario.h"
 #include "network/MCMultiPlayer.h"
@@ -46,6 +47,50 @@
 #include "sprite/MCMechActor.h"
 #include "object/MCWeaponChunkDebug.h"
 #include "object/MCWeaponShotInfo.h"
+
+namespace
+{
+    /// <summary>Whether a status chunk's body state is part of a fall: on the ground (3, 4) or getting up (5).</summary>
+    constexpr bool IsFallenNetBodyState(int32_t state)
+    {
+        return state == 3 || state == 4 || state == 5;
+    }
+
+    /// <summary>
+    /// Port (co-op diagnostic): logs a fall, or the end of one, as the status chunk carries it: "sent" on the host as
+    /// its mech goes down or is up again, "received" on a guest with what its own copy is doing then. Nothing in the
+    /// logs showed either, and falls are what the players saw differ (test session, 2026-11-14: enemy mechs down
+    /// on the host and standing on the guest; a player's mech up on the host while the guest's still lay there).
+    /// </summary>
+    void LogNetBodyState(MCBattleMech& mech, std::string_view event)
+    {
+        const int32_t state = static_cast<int32_t>(mech.StatusChunk.BodyState);
+        const int32_t before = mech.LoggedNetBodyState;
+
+        if (state == before)
+        {
+            return;
+        }
+
+        mech.LoggedNetBodyState = static_cast<int8_t>(state);
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+
+        if (multiplayer == nullptr || !multiplayer->CooperativeCampaign || !multiplayer->InMission ||
+            (!IsFallenNetBodyState(state) && !IsFallenNetBodyState(before)))
+        {
+            return;
+        }
+
+        const std::shared_ptr<MCMechWarrior> pilot = mech.Pilot.lock();
+        const MCMovePath* path = pilot != nullptr ? &pilot->GetMovePath() : nullptr;
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP_BODY;event={};t={:.1f};part={};alignment={};net={};netBefore={};body={};status={};pathStep={};"
+            "pathSteps={}",
+            event, ScenarioTime, mech.PartId, mech.GetAlignment(), state, before, mech.GetBodyState(),
+            static_cast<int32_t>(mech.Status), path != nullptr ? path->CurStep : -1,
+            path != nullptr ? path->NumSteps : -1));
+    }
+}
 
 auto MCBattleMech::NetUpdateMovePath(char& newRotate, char& newThrottleSetting, float& newRotatePerSec,
                                      int32_t& newGestureStateGoal, MCMoveState& newMoveState, int32_t& minThrottle,
@@ -227,6 +272,62 @@ auto MCBattleMech::NetUpdateMovePath(char& newRotate, char& newThrottleSetting, 
     return 0;
 }
 
+auto MCBattleMech::TakeHostFall() -> bool
+{
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+
+    if (multiplayer == nullptr || !multiplayer->CooperativeCampaign || multiplayer->IsHost)
+    {
+        return false;
+    }
+
+    constexpr int32_t maxThrottle = 100;
+    auto& controlData = static_cast<MCMechControlData&>(*Control->ControlData);
+    auto& actor = static_cast<MCMechActor&>(*Appearance);
+    const MCNetFallAction action =
+        MCNetFallActionFor(StatusChunk.BodyState, actor.CurrentStateGesture, actor.GestureGoal);
+    const auto logApplied = [&](std::string_view what, int32_t gesture)
+    {
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP_BODY;event=applied;t={:.1f};part={};alignment={};net={};body={};gesture={};action={}", ScenarioTime,
+            PartId, GetAlignment(), static_cast<int32_t>(StatusChunk.BodyState), GetBodyState(), gesture, what));
+    };
+
+    switch (action)
+    {
+        case MCNetFallAction::Fall:
+        {
+            // The same way down as the host's: 4 is on its front (gesture 7), 3 on its back (8).
+            const int32_t gesture = StatusChunk.BodyState == MCNetBodyState::FallenForward ? 7 : 8;
+
+            if (actor.SetGestureGoal(gesture) != 0)
+            {
+                // Not taken (a jump or another transition is playing): carry on as before and try again next frame.
+                return false;
+            }
+
+            logApplied("fall", gesture);
+            break;
+        }
+        case MCNetFallAction::Rise:
+        {
+            if (actor.SetGestureGoal(1) == 0)
+            {
+                logApplied("rise", 1);
+            }
+            break;
+        }
+        case MCNetFallAction::Hold:
+            // On the ground, or on its way down or up: the path waits, or the walk it asks for would stand the mech up.
+            break;
+        case MCNetFallAction::None:
+            return false;
+    }
+
+    controlData.Throttle = static_cast<int8_t>(maxThrottle);
+    return true;
+}
+
 auto MCBattleMech::NetUpdateMovement() -> void
 {
     auto& controlData = static_cast<MCMechControlData&>(*Control->ControlData);
@@ -294,6 +395,16 @@ auto MCBattleMech::NetUpdateMovement() -> void
 
         if (gesture != -1)
         {
+            // Diagnostic (co-op): this copy takes up a fall (7, 8) or leaves one, the only place a guest's does.
+            if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+                multiplayer != nullptr && multiplayer->CooperativeCampaign &&
+                (gesture == 7 || gesture == 8 || bodyState == 7 || bodyState == 8))
+            {
+                LogCooperativeCampaignDiagnostic(std::format(
+                    "MCMP_BODY;event=applied;t={:.1f};part={};alignment={};net={};body={};gesture={}", ScenarioTime,
+                    PartId, GetAlignment(), static_cast<int32_t>(StatusChunk.BodyState), bodyState, gesture));
+            }
+
             Pilot.lock()->ClearMoveOrders();
             Appearance->SetGestureGoal(gesture);
             controlData.Throttle = static_cast<int8_t>(maxThrottle);
@@ -366,6 +477,16 @@ auto MCBattleMech::NetUpdateMovement() -> void
     }
 
     if (Status == 4 || Status == 5 || Status == 1 || IsCaptured() != 0 || EngineBlowTime > -1.0f)
+    {
+        return;
+    }
+
+    // Port (co-op guest): a fall, and the getting up from one, are taken from the host as it reports them, wherever
+    // this copy is on its path. The original took them only at the end of a path (above): a mech knocked down while it
+    // walked or stood never went down here, and one on the ground got up a whole stand-up animation after the host's
+    // (test session: enemy mechs down on the host and standing on the guest; Hunter up and jumping on the host
+    // while the guest's still lay there).
+    if (TakeHostFall())
     {
         return;
     }
@@ -480,6 +601,16 @@ auto MCBattleMech::BuildStatusChunk() -> int32_t
         StatusChunk.BodyState = 0;
     }
 
+    // Port (co-op campaign): a mech on the ground that has started to get up says so, so a guest's copy gets up with
+    // it and not after it (see MCNetBodyState::GettingUp).
+    if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        multiplayer != nullptr && multiplayer->CooperativeCampaign)
+    {
+        const auto& actor = static_cast<const MCMechActor&>(*Appearance);
+        StatusChunk.BodyState =
+            MCNetBodyStateToSend(StatusChunk.BodyState, actor.CurrentStateGesture, actor.GestureGoal);
+    }
+
     if (Pilot.lock() != nullptr)
     {
         if (InJump == 0)
@@ -559,6 +690,7 @@ auto MCBattleMech::BuildStatusChunk() -> int32_t
     }
 
     StatusChunk.EjectOrderGiven = EjectOrderGiven;
+    LogNetBodyState(*this, "sent");
     StatusChunk.Pack();
 
     // Checks the chunk unpacks to what was packed.
@@ -595,6 +727,9 @@ auto MCBattleMech::HandleStatusChunk(int32_t updateAge, uint32_t chunk) -> int32
         return 0;
     }
 
+    LogNetBodyState(*this, "received");
+    const int32_t hostBodyBefore = LastHostNetBodyState;
+    LastHostNetBodyState = static_cast<int8_t>(StatusChunk.BodyState);
     int32_t targetPartId = 0;
 
     if (StatusChunk.JumpOrder == 0 && static_cast<int8_t>(StatusChunk.TargetType) > 0)
@@ -642,12 +777,59 @@ auto MCBattleMech::HandleStatusChunk(int32_t updateAge, uint32_t chunk) -> int32
         HandleEjection();
     }
 
+    // Port (co-op guest): the host's copy of this mech powered up (its chunks went from parked to standing or moving)
+    // while this copy was never woken: this machine's own copy of the mission script did not see what woke it on the
+    // host (MIS0401, 2026-11-22: the host woke the Masakari when the APC reached it, the guest never did, and its
+    // shut-down copy jumped after the host's for the rest of the mission). Wake it here as setobjectactive would; the
+    // start-up below then follows the host's copy as it stands.
+    if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        multiplayer != nullptr && multiplayer->CooperativeCampaign && !multiplayer->IsHost && NetPlayerId < 0 &&
+        GetAwake() == 0 && IsDisabled() == 0 && MCNetHostPoweredUp(hostBodyBefore, StatusChunk.BodyState))
+    {
+        LogCooperativeCampaignDiagnostic(
+            std::format("MCMP: waking part={} ({}) on this guest: the host's copy powered up (net {} -> {})", PartId,
+                        DebugStatus, hostBodyBefore, StatusChunk.BodyState));
+        SetAwake(1);
+
+        if (const std::shared_ptr<MCTacticalInterface> tactical = TacticalInterface(); tactical != nullptr)
+        {
+            tactical->ActivateMech(PartId);
+        }
+    }
+
+    // Port (co-op guest): the host's copy of this mech stands (body state 1) while this one is still shut down. A
+    // unit the host's scripts run gets its power-up order on the host only; a guest started one up only once it was
+    // given a path, so a unit that was woken and then stood where it was (Falcon's Hunchback IIC in MIS0201) stayed
+    // shut down on a guest for the whole mission (guest log: disabled with previousStatus=5, host previousStatus=0).
+    // Not for a player's own unit (NetPlayerId >= 0): its power orders reach every machine as orders.
+    if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        multiplayer != nullptr && multiplayer->CooperativeCampaign && !multiplayer->IsHost && NetPlayerId < 0 &&
+        GetAwake() != 0 && IsDisabled() == 0 && StatusChunk.BodyState == 1)
+    {
+        if (Status == 5)
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCMP: starting up part={} ({}) on this guest: the host's copy is standing", PartId, DebugStatus));
+            StartUp();
+        }
+        else if (Status == 3 && GetBodyState() == 1)
+        {
+            Status = 0;
+        }
+    }
+
     return 0;
 }
 
 auto MCBattleMech::BuildMoveChunk() -> int32_t
 {
     MoveChunk.Reset();
+
+    // Multiplayer rosters also include movers that the mission script creates later. They have no map position yet.
+    if (GetObjPosition() == nullptr)
+    {
+        return 0;
+    }
 
     if (Pilot.lock() != nullptr)
     {
@@ -685,6 +867,19 @@ auto MCBattleMech::BuildMoveChunk() -> int32_t
 auto MCBattleMech::HandleMoveChunk(uint32_t chunk) -> int32_t
 {
     MoveChunk.Reset();
+
+    // The server keeps script-created movers in the shared roster before they exist on the map.
+    if (GetObjPosition() == nullptr)
+    {
+        return 0;
+    }
+
+    // The server's word for a mover it has not put on the map yet is 0, which would warp this copy to the corner.
+    if (IgnoreEmptyMoveChunk(*this, chunk))
+    {
+        return 0;
+    }
+
     MoveChunk.Data = chunk;
 
     // Steps off the map, from the server's message, are ignored.

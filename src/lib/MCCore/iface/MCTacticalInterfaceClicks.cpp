@@ -8,13 +8,19 @@
 #include "iface/MCCommandParser.h"
 #include "iface/MCMechBar.h"
 #include "iface/MCOrderSink.h"
+#include "main/MCCoopDiagnostics.h"
 #include "network/MCMultiPlayer.h"
 #include "object/MCArtillery.h"
+#include "object/MCBattleMech.h"
 #include "object/MCForces.h"
+#include "object/MCGroundVehicle.h"
+#include "object/MCMechGameSystem.h"
 #include "object/MCMechWarrior.h"
 #include "object/MCMiscTerrainObject.h"
 #include "object/MCMover.h"
+#include "object/MCWeaponShotInfo.h"
 #include "object/MCMoverGroup.h"
+#include "platform/MCInput.h"
 #include "sound/MCSoundSystem.h"
 #include "terrain/MCArtilleryButton.h"
 #include "terrain/MCTacticalMap.h"
@@ -116,6 +122,21 @@ auto MCTacticalInterface::QueueForcedOrder(MCTacticalOrder& order) -> void
     order.Pack();
     MCOrderSink& sink = Orders();
 
+    // The waypoint as the player laid it (F9 walk, F10 run, F11 jump), for the log.
+    {
+        std::vector<int32_t> queuedParts;
+
+        for (const int32_t id : SelectedMovers)
+        {
+            if (const std::shared_ptr<MCFriendlyMechIcon> button = MechBar->GetButtonFromID(id); button != nullptr)
+            {
+                queuedParts.push_back(button->PartId);
+            }
+        }
+
+        LogCooperativeOrder("queued", order, queuedParts, 0);
+    }
+
     if (MultiPlayer() != nullptr && MultiPlayer()->IsServer == 0)
     {
         std::vector<int32_t> moverParts(SelectedMovers.size());
@@ -165,8 +186,250 @@ auto MCTacticalInterface::QueueForcedOrder(MCTacticalOrder& order) -> void
     }
 }
 
+auto MCTacticalInterface::ToggleHandOverArm(int32_t player) -> bool
+{
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+
+    if (multiplayer == nullptr || !multiplayer->CooperativeCampaign || !multiplayer->InMission ||
+        multiplayer->SessionManager == nullptr)
+    {
+        return false;
+    }
+
+    // The same key again puts the hand-over away.
+    if (HandOverArmed == player)
+    {
+        HandOverArmed = -1;
+        LogCooperativeCampaignDiagnostic(std::format("MCTacticalInterface: unit hand-over to player {} disarmed", player + 1));
+        return true;
+    }
+
+    // Nobody hands a unit to themselves, or to a player who is not in the game.
+    if (player == multiplayer->CheckInId || multiplayer->SessionManager->GetPlayerNumber(player) == nullptr)
+    {
+        SoundSystem()->PlayInterfaceSample(0x46);
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCTacticalInterface: unit hand-over cannot be armed for player {} (yourself, or not in the game)", player + 1));
+        return true;
+    }
+
+    HandOverArmed = player;
+    LogCooperativeCampaignDiagnostic(std::format(
+        "MCTacticalInterface: unit hand-over armed for player {}: the next unit of yours that is clicked goes to them",
+        player + 1));
+    return true;
+}
+
+auto MCTacticalInterface::HandOverMover(MCMover& mover) -> void
+{
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    const int32_t toPlayer = HandOverArmed;
+
+    if (multiplayer == nullptr || toPlayer < 0)
+    {
+        return;
+    }
+
+    // One unit, then back to normal: whether it went or was refused, nothing stays armed.
+    HandOverArmed = -1;
+    const std::string refusal = multiplayer->GiveCampaignUnit(mover, toPlayer);
+
+    if (!refusal.empty())
+    {
+        SoundSystem()->PlayInterfaceSample(0x46);
+    }
+
+    LogCooperativeCampaignDiagnostic(std::format(
+        "MCTacticalInterface: hand-over of part={} to player {}: {}", mover.PartId, toPlayer + 1,
+        refusal.empty() ? std::string("sent") : refusal));
+}
+
+auto MCTacticalInterface::HandOverClicked(MCGuiEvent& event) -> void
+{
+    UpdateMouseState(event);
+    const std::shared_ptr<MCMover> mover = std::dynamic_pointer_cast<MCMover>(LockObject(MouseObject));
+
+    if (MouseTarget != MCMouseTarget::OwnMover || mover == nullptr)
+    {
+        // Not one of yours: still armed, so a click on the right unit follows.
+        SoundSystem()->PlayInterfaceSample(0x46);
+        LogCooperativeCampaignDiagnostic(
+            "MCTacticalInterface: unit hand-over is armed and needs a click on one of your own units");
+        return;
+    }
+
+    HandOverMover(*mover);
+}
+
 auto MCTacticalInterface::HandleMouse(MCGuiEvent& event) -> void
 {
+    // The two test shortcuts below belong to the host of a cooperative campaign started with -coop-test-commands.
+    // Anywhere else they are not there at all: the modifiers change nothing about a right-click.
+    const bool testCommands = MultiPlayer() != nullptr && MultiPlayer()->HostTestCommandsEnabled();
+
+    const auto tryCockpitTestShortcut = [&]() -> bool
+    {
+        if (!testCommands)
+        {
+            return false;
+        }
+
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        const bool ctrlHeld = event.CtrlKey != 0 || (MCInput::GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool altHeld = event.AltKey != 0 || (MCInput::GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+        if (!ctrlHeld || !altHeld)
+        {
+            return false;
+        }
+
+        if (multiplayer == nullptr || !multiplayer->CooperativeCampaign || !multiplayer->IsHost)
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCTacticalInterface: ignored Ctrl+Alt+right-click (multiplayer={}, cooperativeCampaign={}, host={})",
+                multiplayer != nullptr, multiplayer != nullptr && multiplayer->CooperativeCampaign,
+                multiplayer != nullptr && multiplayer->IsHost));
+            return false;
+        }
+
+        UpdateMouseState(event);
+        if (event.TargetObject() != MainHolder()->GetActivePane())
+        {
+            LogCooperativeCampaignDiagnostic(
+                "MCTacticalInterface: ignored cockpit test shortcut outside the active terrain pane");
+            return true;
+        }
+
+        if (MouseTarget != MCMouseTarget::Enemy && MouseTarget != MCMouseTarget::DisabledEnemy)
+        {
+            LogCooperativeCampaignDiagnostic(
+                "MCTacticalInterface: cockpit test shortcut did not point at an enemy");
+            return true;
+        }
+
+        const std::shared_ptr<MCGameObject> enemy = std::static_pointer_cast<MCGameObject>(LockObject(MouseObject));
+        if (enemy == nullptr || enemy->ObjectClass != MCObjectClass::BattleMech)
+        {
+            LogCooperativeCampaignDiagnostic(
+                "MCTacticalInterface: cockpit test shortcut target was not an enemy BattleMech");
+            return true;
+        }
+
+        if (!static_cast<MCBattleMech&>(*enemy).DestroyCockpitForTesting())
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCTacticalInterface: cockpit test shortcut could not damage enemy mech {} (no living pilot, disabled, or cockpit unavailable)",
+                enemy->PartId));
+            return true;
+        }
+
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCTacticalInterface: host test shortcut applied a normal cockpit critical hit to enemy {}", enemy->PartId));
+        UpdateInterface();
+        return true;
+    };
+
+    const auto tryKillTestShortcut = [&]() -> bool
+    {
+        if (!testCommands)
+        {
+            return false;
+        }
+
+        // VK_SHIFT and event.ShiftKey combine both shift keys. This test shortcut is intentionally bound to the
+        // physical right Shift key only.
+        if ((MCInput::GetAsyncKeyState(VK_RSHIFT) & 0x8000) == 0)
+        {
+            return false;
+        }
+
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        if (multiplayer == nullptr || !multiplayer->CooperativeCampaign || !multiplayer->IsHost)
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCTacticalInterface: ignored Right Shift+right-click vehicle test shortcut "
+                "(multiplayer={}, cooperativeCampaign={}, host={})",
+                multiplayer != nullptr, multiplayer != nullptr && multiplayer->CooperativeCampaign,
+                multiplayer != nullptr && multiplayer->IsHost));
+            return true;
+        }
+
+        UpdateMouseState(event);
+        if (event.TargetObject() != MainHolder()->GetActivePane())
+        {
+            return false;
+        }
+
+        const std::shared_ptr<MCGameObject> target =
+            std::dynamic_pointer_cast<MCGameObject>(LockObject(MouseObject));
+        if (target == nullptr)
+        {
+            return false;
+        }
+
+        // What the shortcut can kill: an enemy ground vehicle or mech (a mover, hit where it dies), or a building, a
+        // terrain object (the map's own buildings), a turret, a gate or a train car. Those objects need no side: the
+        // mouse state calls an object "yours" when it is neutral or already wrecked, and a neutral building is often
+        // the objective. Anything else is left to the right-click.
+        const MCObjectClass targetClass = target->ObjectClass;
+        const bool isMover = (MouseTarget == MCMouseTarget::Enemy || MouseTarget == MCMouseTarget::DisabledEnemy) &&
+                             (targetClass == MCObjectClass::GroundVehicle || targetClass == MCObjectClass::BattleMech);
+        const bool isStructure = (MouseTarget == MCMouseTarget::EnemyObject || MouseTarget == MCMouseTarget::Object ||
+                                  MouseTarget == MCMouseTarget::Enemy) &&
+                                 (targetClass == MCObjectClass::Building || targetClass == MCObjectClass::TreeBuilding ||
+                                  targetClass == MCObjectClass::TerrainObject ||
+                                  targetClass == MCObjectClass::MiscTerrainObject ||
+                                  targetClass == MCObjectClass::Turret || targetClass == MCObjectClass::Gate ||
+                                  targetClass == MCObjectClass::TrainCar);
+        if (!isMover && !isStructure)
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCTacticalInterface: test kill ignored part={} class={} mouseTarget={}", target->PartId,
+                static_cast<int>(targetClass), static_cast<int>(MouseTarget)));
+            // The modifier alone never changes how any other target responds to a right-click.
+            return false;
+        }
+
+        const std::shared_ptr<MCTeam> homeTeam = HomeTeam();
+        const std::shared_ptr<MCTeam> targetTeam = target->GetTeam();
+        const std::shared_ptr<MCTeam> enemyTeam = homeTeam == InnerSphereTeam() ? ClanTeam()
+                                                   : homeTeam == ClanTeam()   ? InnerSphereTeam()
+                                                                               : nullptr;
+        // A mover must be on the enemy side; a structure needs no side.
+        const bool hostile = isStructure || (homeTeam != nullptr && enemyTeam != nullptr && targetTeam == enemyTeam &&
+                                             target->GetAlignment() != homeTeam->Alignment);
+        if (!hostile || target->IsCaptured() != 0 || target->IsDestroyed() != 0)
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCTacticalInterface: rejected test kill part={} class={} team={} alignment={} captured={} "
+                "destroyed={} hostile={}",
+                target->PartId, static_cast<int>(targetClass), targetTeam != nullptr ? targetTeam->Id : -1,
+                target->GetAlignment(), static_cast<bool>(target->IsCaptured()),
+                static_cast<bool>(target->IsDestroyed()), hostile));
+            return false;
+        }
+
+        // Use the normal weapon-hit path so the host queues a reliable damage chunk and every guest executes the
+        // same destruction, alarm, objective and script effects. 255 is the maximum damage representable by the
+        // existing quarter-point weapon-hit wire field. A mech is hit in its centre torso, a ground vehicle in its
+        // front; a building or turret takes the damage as a whole.
+        const int32_t hitLocation = targetClass == MCObjectClass::BattleMech ? MechCenterTorso
+                                    : targetClass == MCObjectClass::GroundVehicle ? GroundVehicleFront
+                                                                                  : 0;
+        MCWeaponShotInfo lethalHit;
+        lethalHit.Init(nullptr, 0, 255.0f, hitLocation, 0.0f);
+        const int32_t statusBefore = target->Status;
+        const std::shared_ptr<MCMover> targetMover = std::dynamic_pointer_cast<MCMover>(target);
+        const int32_t rosterIndex = targetMover != nullptr ? targetMover->NetRosterIndex : -1;
+        target->HandleWeaponHit(lethalHit, 1);
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCTacticalInterface: host test kill part={} class={} rosterIndex={} statusBefore={} statusAfter={} "
+            "destroyed={} queuedDamage={:.2f}",
+            target->PartId, static_cast<int>(targetClass), rosterIndex, statusBefore, target->Status,
+            static_cast<bool>(target->IsDestroyed()), lethalHit.Damage));
+        UpdateInterface();
+        return true;
+    };
+
     switch (event.Type)
     {
         case 1:
@@ -174,6 +437,14 @@ auto MCTacticalInterface::HandleMouse(MCGuiEvent& event) -> void
             // Left button down on the map: remember where, or give the forced order.
             if (event.TargetObject() != MainHolder()->GetActivePane())
             {
+                return;
+            }
+
+            // A unit hand-over is armed (Ctrl+Alt+F1-3): this click is for it, not a selection or an order. MouseDown
+            // stays false, so the button coming up does nothing either.
+            if (HandOverArmed >= 0)
+            {
+                HandOverClicked(event);
                 return;
             }
 
@@ -332,6 +603,25 @@ auto MCTacticalInterface::HandleMouse(MCGuiEvent& event) -> void
             return;
         }
 
+        case 3:
+        {
+            // A unit hand-over is armed: a right-click on one of your own units hands it over as the left one does.
+            if (HandOverArmed >= 0)
+            {
+                if (event.TargetObject() == MainHolder()->GetActivePane())
+                {
+                    HandOverClicked(event);
+                }
+
+                return;
+            }
+
+            if (!tryCockpitTestShortcut())
+            {
+                tryKillTestShortcut();
+            }
+            return;
+        }
         case 6:
         {
             ClearMechSelection();
@@ -1010,6 +1300,16 @@ auto MCTacticalInterface::HandleClick(MCGuiEvent& event) -> void
                 {
                     initObjectOrder(MCTacticalOrderCode::Guard, true, 0);
                     sendOrder(true);
+                    return;
+                }
+                case MCInterfaceMode::Refit:
+                {
+                    // A refit or ammo truck sent to another player's, an ally's or a captured unit that needs it
+                    // (RefitCheck set the mode), as to the player's own.
+                    order.Reset(MCOrderOrigin::Player, MCTacticalOrderCode::Refit, 0);
+                    order.Target = clicked;
+                    order.MoveParams.WayPath.Mode[0] = 1;
+                    sendOrder(false);
                     return;
                 }
                 case MCInterfaceMode::Jump:

@@ -77,6 +77,7 @@
     <ClCompile Include="tests\ConsoleTests.cpp" />
     <ClCompile Include="tests\ControlsTests.cpp" />
     <ClCompile Include="tests\ControlTests.cpp" />
+    <ClCompile Include="tests\CoopUnitTransferTests.cpp" />
     <ClCompile Include="tests\CursorTests.cpp" />
     <ClCompile Include="tests\DirectPlayTests.cpp" />
     <ClCompile Include="tests\EffectTests.cpp" />

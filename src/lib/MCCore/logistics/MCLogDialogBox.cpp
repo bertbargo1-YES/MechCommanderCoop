@@ -13,6 +13,8 @@ auto MCLogDialogBox::Init(int32_t xPos, int32_t yPos, int32_t width, int32_t hei
     MCLogObject::Init(xPos, yPos, width, height);
     SetTransparent(true);
     ShowGuiWindow(false);
+    // Port: in front of the screens whatever is raised on them while the box is open (see FrontDepth).
+    SetDepth(FrontDepth);
 }
 
 auto MCLogDialogBox::Destroy() -> void

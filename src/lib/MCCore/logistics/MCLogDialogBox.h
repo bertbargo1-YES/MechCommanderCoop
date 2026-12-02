@@ -22,7 +22,16 @@ public:
 
     ~MCLogDialogBox() override { MCLogDialogBox::Destroy(); }
 
-    /// <summary>Places the box (the <c>lspcb00</c> frame is drawn into it) and hides it.</summary>
+    /// <summary>
+    /// Port: the box's depth among the screen window's children, the same as the message dialogs'
+    /// (<c>MCReusableDialog</c>). The box used to share depth 0 with the logistics screens, so anything that raised a
+    /// row of the screen while the box was open raised the screen over it: the box was hidden and still held the mouse.
+    /// Nothing does that in single player (the box holds the mouse); in a co-op campaign a guest's refit lays the
+    /// host's stock rows out again (host log of 2026-11-30: three boxes lost that way, 22:15:29, 23:40:10, 00:07:51).
+    /// </summary>
+    static constexpr int32_t FrontDepth = 100;
+
+    /// <summary>Places the box (the <c>lspcb00</c> frame is drawn into it), in front of the screens, and hides it.</summary>
     void Init(int32_t xPos, int32_t yPos, int32_t width, int32_t height);
 
     void Destroy() override;

@@ -7,6 +7,7 @@
 #include "engine/MCVfxElement.h"
 #include "lib/MCFatal.h"
 #include "lib/MCDice.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCMissionGlobals.h"
 #include "main/MCGameStrings.h"
 #include "mission/MCScenario.h"
@@ -234,7 +235,9 @@ auto MCBuilding::LightOnFire(float timeToBurn) -> void
 
 auto MCBuilding::IsCaptureable() -> int
 {
-    if (MultiPlayer() == nullptr)
+    // Multiplayer skirmishes keep the original repeat-capture behavior. A campaign salvage crate must instead stop
+    // offering capture after the co-op capture action marks it captured, as in the single-player campaign.
+    if (MultiPlayer() == nullptr || MultiPlayer()->CooperativeCampaign)
     {
         return Captureable && IsCaptured() == 0 && IsDestroyed() == 0 ? 1 : 0;
     }
@@ -589,6 +592,16 @@ auto MCBuilding::HandleWeaponHit(MCWeaponShotInfo& shotInfo, int addMultiplayChu
         {
             CreateBuildingMarines();
         }
+    }
+
+    if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        multiplayer != nullptr && multiplayer->CooperativeCampaign)
+    {
+        const std::shared_ptr<MCGameObject> attacker = LockObject(shotInfo.Attacker);
+        LogCooperativeBuildingFirstDamage(PartId, static_cast<int32_t>(ObjectClass),
+                                          addMultiplayChunk != 0 ? "hit-sent" : "hit", GetDamage(), newDamage,
+                                          destroyLevel, attacker != nullptr ? attacker->PartId : -1,
+                                          multiplayer->IsHost, ScenarioTime);
     }
 
     SetDamage(newDamage);

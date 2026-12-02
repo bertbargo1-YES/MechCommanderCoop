@@ -4,6 +4,15 @@
 #include "logistics/MCLogObject.h"
 
 /// <summary>
+/// Whether (<paramref name="x"/>, <paramref name="y"/>) lies in the box <paramref name="width"/> by
+/// <paramref name="height"/> at (<paramref name="left"/>, <paramref name="top"/>); its right and bottom edges are out.
+/// </summary>
+constexpr bool MCPointInBox(int32_t x, int32_t y, int32_t left, int32_t top, int32_t width, int32_t height)
+{
+    return x >= left && x < left + width && y >= top && y < top + height;
+}
+
+/// <summary>
 /// A logistics-screen scrolling pane: its content is drawn into a tall port (<see cref="ContentPort"/>), of which the
 /// pane shows a window, and a 13-pixel slider column on the right (art <c>scroll.tga</c>, with the up and down
 /// arrows <c>supbup.tga</c> / <c>sdnbup.tga</c>) moves it. The children are moved with the content.
@@ -92,6 +101,15 @@ public:
     /// <c>BlackFont</c> line of slider when there are no children.
     /// </summary>
     void HandleEvent(MCGuiEvent& event) override;
+    /// <summary>
+    /// Port fix: nothing of the pane is under a point outside the pane. Its rows are child windows moved up and down
+    /// as it scrolls, and a row scrolled out of the pane is not drawn but was still found under the mouse wherever
+    /// it lay. In the Mech Bay the reserve list's rows scrolled off its top lie over the screen buttons (main menu,
+    /// briefing, purchasing, Mech Bay), so with a reserve long enough to scroll those buttons took no clicks until
+    /// the list was scrolled back (guest log of 2026-11-16, MIS0305: 52 lines <c>tab click not delivered ...
+    /// window=[class MCMechInventoryBlock at (8, 33) 173x43 shown=true]</c>).
+    /// </summary>
+    std::shared_ptr<MCGuiObject> FindObject(int32_t xPos, int32_t yPos) override;
     /// <summary>
     /// Port-only: the mouse wheel steps a row per notch, as the arrows do (a <c>BlackFont</c> line of slider when
     /// there are no children). Not taken when the content fits (no slider).

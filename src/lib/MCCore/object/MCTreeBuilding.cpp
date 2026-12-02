@@ -7,6 +7,7 @@
 #include "engine/MCVfxElement.h"
 #include "lib/MCFatal.h"
 #include "lib/MCDice.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCMissionGlobals.h"
 #include "main/MCGameStrings.h"
 #include "mission/MCScenario.h"
@@ -82,7 +83,17 @@ auto MCTreeBuilding::BurnRefitPoints(float points) -> int
     }
 
     // Spent refit points count as damage; never more than are left.
+    const float before = Damage;
     DamageObject(points < GetRefitPoints() ? points : GetRefitPoints());
+
+    if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        multiplayer != nullptr && multiplayer->CooperativeCampaign)
+    {
+        const auto level = static_cast<float>(static_cast<int32_t>(TypeAs<MCTreeBuildingType>().DmgLevel));
+        LogCooperativeBuildingFirstDamage(PartId, static_cast<int32_t>(ObjectClass), "repair-points", before, Damage,
+                                          level, -1, multiplayer->IsHost, ScenarioTime);
+    }
+
     return 1;
 }
 
@@ -136,7 +147,9 @@ auto MCTreeBuilding::IsVisible() -> bool
 
 auto MCTreeBuilding::IsCaptureable() -> int
 {
-    if (MultiPlayer() == nullptr)
+    // Multiplayer skirmishes keep the original repeat-capture behavior. A campaign salvage crate must instead stop
+    // offering capture after the co-op capture action marks it captured, as in the single-player campaign.
+    if (MultiPlayer() == nullptr || MultiPlayer()->CooperativeCampaign)
     {
         return Captureable && IsCaptured() == 0 && IsDestroyed() == 0 ? 1 : 0;
     }
@@ -587,9 +600,21 @@ auto MCTreeBuilding::HandleWeaponHit(MCWeaponShotInfo& shotInfo, int addMultipla
     }
 
     const float newDamage = GetDamage() + shotInfo.Damage;
+    auto& type = TypeAs<MCTreeBuildingType>();
+
+    if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        multiplayer != nullptr && multiplayer->CooperativeCampaign)
+    {
+        const std::shared_ptr<MCGameObject> attacker = LockObject(shotInfo.Attacker);
+        LogCooperativeBuildingFirstDamage(PartId, static_cast<int32_t>(ObjectClass),
+                                          addMultiplayChunk != 0 ? "hit-sent" : "hit", GetDamage(), newDamage,
+                                          static_cast<float>(static_cast<int32_t>(type.DmgLevel)),
+                                          attacker != nullptr ? attacker->PartId : -1, multiplayer->IsHost,
+                                          ScenarioTime);
+    }
+
     SetDamage(newDamage);
     HitOnce = true;
-    auto& type = TypeAs<MCTreeBuildingType>();
 
     if (newDamage < static_cast<float>(static_cast<int32_t>(type.DmgLevel)) || Collapsed || Collapsing)
     {

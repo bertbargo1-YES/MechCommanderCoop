@@ -37,6 +37,9 @@ public:
     /// <summary>Appends <paramref name="button"/> as a child of the bar.</summary>
     /// <returns>False (and the button goes) when the bar is full.</returns>
     bool AddButton(MCGuiOwned<MCFriendlyMechIcon> button);
+    /// <summary>Takes the button of the mover with part id <paramref name="partId"/> off the bar.</summary>
+    /// <returns>Whether the bar had one.</returns>
+    bool RemoveButton(int32_t partId);
     /// <summary>Button <paramref name="index"/>, or null out of range.</summary>
     std::shared_ptr<MCFriendlyMechIcon> GetButton(size_t index) const;
     /// <summary>The button of the mover with part id <paramref name="partId"/>, or null.</summary>

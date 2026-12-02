@@ -751,6 +751,14 @@ auto MCTacticalInterface::UpdateCursor(MCGuiObject& window, MCVector2D mousePos)
         }
         case MCMouseTarget::Ally:
         {
+            // A refit or ammo truck over another player's, an ally's or a captured unit that needs it (RefitCheck set the
+            // mode): the refit cursor, as over the player's own.
+            if (CurrentMode == MCInterfaceMode::Refit)
+            {
+                SetCursor(MCInterfaceCursor::Refit);
+                return;
+            }
+
             PlainCursor(window, mousePos);
             return;
         }

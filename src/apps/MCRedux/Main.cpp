@@ -8,13 +8,201 @@
 #include "platform/MCAllocator.h"
 #include "platform/MCFileSystem.h"
 
+#include <mutex>
+
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace
 {
+    // ---- the launch log -----------------------------------------------------------------------------------------
+    // Every launch writes what the game logs (SDL_Log, which the co-op diagnostics use too, and, with no console to
+    // show it, the crash report on stderr) to <user folder>/logs/mcredux-<date>-<time>.log, so a player who reports a
+    // problem can send the file. The newest few launches are kept.
+
+    std::FILE* LaunchLogFile = nullptr;
+    std::mutex LaunchLogLock;
+    SDL_LogOutputFunction PreviousLogOutput = nullptr;
+    void* PreviousLogUserdata = nullptr;
+    bool LaunchLogOwnsStderr = false;
+
+    /// <summary>The launches' logs and diagnostic logs kept in the log folder (the newest of each).</summary>
+    constexpr size_t LaunchLogsKept = 10;
+
+    /// <summary><paramref name="time"/> as "YYYYMMDD-HHMMSS" (a file name) or "HH:MM:SS.mmm" (a log line), local time.</summary>
+    std::string TimeText(SDL_Time time, bool forFileName)
+    {
+        SDL_DateTime date{};
+
+        if (!SDL_TimeToDateTime(time, &date, true))
+        {
+            return forFileName ? "unknown-time" : "??:??:??.???";
+        }
+
+        return forFileName ? std::format("{:04}{:02}{:02}-{:02}{:02}{:02}", date.year, date.month, date.day, date.hour,
+                                         date.minute, date.second)
+                           : std::format("{:02}:{:02}:{:02}.{:03}", date.hour, date.minute, date.second,
+                                         date.nanosecond / 1000000);
+    }
+
+    SDL_Time CurrentTime()
+    {
+        SDL_Time now = 0;
+        SDL_GetCurrentTime(&now);
+        return now;
+    }
+
+    /// <summary>The logging hook: the previous output (the console, the debugger) first, then the launch log.</summary>
+    void LaunchLogOutput(void*, int category, SDL_LogPriority priority, const char* message)
+    {
+        // With stderr pointed at the launch log, the previous output would write every line into it a second time.
+        if (PreviousLogOutput != nullptr && !LaunchLogOwnsStderr)
+        {
+            PreviousLogOutput(PreviousLogUserdata, category, priority, message);
+        }
+
+        const std::lock_guard lock(LaunchLogLock);
+
+        if (LaunchLogFile != nullptr)
+        {
+            std::fprintf(LaunchLogFile, "[%s] %s\n", TimeText(CurrentTime(), false).c_str(), message);
+        }
+    }
+
+    /// <summary>Deletes all but the newest <paramref name="keep"/> files "<paramref name="prefix"/>*.log" in <paramref name="folder"/> (their names carry their times).</summary>
+    void KeepNewestLogs(const std::filesystem::path& folder, std::string_view prefix, size_t keep)
+    {
+        std::error_code error;
+        std::vector<std::filesystem::path> files;
+
+        for (std::filesystem::directory_iterator entry(folder, error), end; !error && entry != end;
+             entry.increment(error))
+        {
+            const std::string name = MCFileSystem::ToUtf8(entry->path().filename());
+
+            if (name.starts_with(prefix) && name.ends_with(".log") && entry->is_regular_file(error))
+            {
+                files.push_back(entry->path());
+            }
+        }
+
+        std::ranges::sort(files);
+
+        for (size_t i = 0; i + keep < files.size(); i++)
+        {
+            std::filesystem::remove(files[i], error);
+        }
+    }
+
+    /// <summary>A new launch log "mcredux-<paramref name="stamp"/>.log" in <paramref name="folder"/> (made if need be), or null.</summary>
+    std::FILE* OpenLaunchLogIn(const std::filesystem::path& folder, const std::string& stamp)
+    {
+        std::error_code error;
+        std::filesystem::create_directories(folder, error);
+
+        if (error)
+        {
+            return nullptr;
+        }
+
+        // Two copies started in the same second (testing on one PC) must not share a file.
+        std::filesystem::path file = folder / ("mcredux-" + stamp + ".log");
+
+        for (int copy = 2; copy < 100 && std::filesystem::exists(file, error); copy++)
+        {
+            file = folder / std::format("mcredux-{}-{}.log", stamp, copy);
+        }
+
+#ifdef _WIN32
+        return _wfopen(file.c_str(), L"wb");
+#else
+        return std::fopen(file.string().c_str(), "wb");
+#endif
+    }
+
+    /// <summary>
+    /// Starts this launch's log in <paramref name="logFolder"/> (the --log-dir folder; without one, or when it cannot
+    /// be written, <paramref name="userFolder"/>/logs), moves the last launch's co-op diagnostic log (which the game
+    /// appends to in the user folder) in beside it, and keeps the newest few of each. Logging problems never stop the
+    /// game.
+    /// </summary>
+    void StartLaunchLog(const std::filesystem::path& userFolder, const std::filesystem::path& logFolder,
+                        const std::vector<std::string>& arguments)
+    {
+        std::error_code error;
+        const SDL_Time now = CurrentTime();
+        std::filesystem::path folder = logFolder.empty() ? userFolder / "logs" : logFolder;
+        LaunchLogFile = OpenLaunchLogIn(folder, TimeText(now, true));
+        bool usedFallback = false;
+
+        if (LaunchLogFile == nullptr && !logFolder.empty())
+        {
+            // The chosen folder cannot be written (a read-only place): the user folder always can.
+            folder = userFolder / "logs";
+            LaunchLogFile = OpenLaunchLogIn(folder, TimeText(now, true));
+            usedFallback = LaunchLogFile != nullptr;
+        }
+
+        if (LaunchLogFile == nullptr)
+        {
+            return;
+        }
+
+        // The last launch's co-op diagnostic log, named for when it was last written.
+        const std::filesystem::path diagnostic = userFolder / "coop-deployment.log";
+        SDL_PathInfo info{};
+
+        if (std::filesystem::exists(diagnostic, error) && SDL_GetPathInfo(MCFileSystem::ToUtf8(diagnostic).c_str(), &info))
+        {
+            std::filesystem::rename(diagnostic, folder / ("coop-deployment-" + TimeText(info.modify_time, true) + ".log"),
+                                    error);
+        }
+
+        // Unbuffered: a crash must not lose the lines before it.
+        std::setvbuf(LaunchLogFile, nullptr, _IONBF, 0);
+        std::string commandLine;
+
+        for (size_t i = 1; i < arguments.size(); i++)
+        {
+            commandLine += (commandLine.empty() ? "" : " ") + arguments[i];
+        }
+
+        std::fprintf(LaunchLogFile, "MechCommander Redux %s (build %s, commit %s)\nStarted %s\nCommand line: %s\n\n",
+                     MC_VERSION_SEMVER, MC_VERSION, MC_VERSION_COMMIT, TimeText(now, true).c_str(), commandLine.c_str());
+
+        if (usedFallback)
+        {
+            std::fprintf(LaunchLogFile, "The log folder %s cannot be written; logging to %s instead.\n\n",
+                         MCFileSystem::ToUtf8(logFolder).c_str(), MCFileSystem::ToUtf8(folder).c_str());
+        }
+
+        SDL_GetLogOutputFunction(&PreviousLogOutput, &PreviousLogUserdata);
+        SDL_SetLogOutputFunction(LaunchLogOutput, nullptr);
+
+        // With no console, what the game and the crash reporter write to stderr is otherwise lost: send it here too.
+        if (!MCConsole::HasOutput())
+        {
+#ifdef _WIN32
+            LaunchLogOwnsStderr = _dup2(_fileno(LaunchLogFile), 2) == 0;
+#else
+            LaunchLogOwnsStderr = dup2(fileno(LaunchLogFile), 2) >= 0;
+#endif
+        }
+
+        KeepNewestLogs(folder, "mcredux-", LaunchLogsKept);
+        KeepNewestLogs(folder, "coop-deployment-", LaunchLogsKept);
+    }
+
     /// <summary>What the command line asks for: the two folders and the words passed on to the game.</summary>
     struct MCLaunchOptions
     {
         std::filesystem::path DataFolder;
         std::filesystem::path UserFolder;
+        /// <summary>--log-dir: where the launch logs go (empty: the logs folder in the user folder).</summary>
+        std::filesystem::path LogFolder;
         std::string GameCommandLine;
     };
 
@@ -26,6 +214,9 @@ namespace
         "                   SYSTEM.CFG, the current folder, then the executable's folder;\n"
         "                   without any, the folder chosen last time or found, else ask.\n"
         "  --user         - Where saves, prefs and temp files go (default: the SDL pref path)\n"
+        "  --log-dir      - Where each launch's log file goes (default: a logs folder in the user folder)\n"
+        "  --no-console   - Do not write the log to the terminal that started the game (it still\n"
+        "                   goes to the log folder)\n"
         "                   game options, as MCX.EXE takes them.\n"
         "  -mission <n>   - Start game segment n of SYSTEM.CFG's missionName (skips logistics)\n"
         "  -load <file>   - Load a saved game\n"
@@ -41,6 +232,9 @@ namespace
     /// </summary>
     void Report(const std::string& text, bool isError)
     {
+        // Into the launch log too: a player whose game would not start can send the reason.
+        SDL_Log("%s: %s", isError ? "Error" : "Message", text.c_str());
+
         if (MCConsole::HasOutput())
         {
             (isError ? std::cerr : std::cout) << text << "\n";
@@ -149,9 +343,23 @@ namespace
 
                 (arg == "--user" ? options.UserFolder : options.DataFolder) = MCFileSystem::FromUtf8(arguments[++i]);
             }
+            else if (arg == "--log-dir")
+            {
+                if (i + 1 >= arguments.size())
+                {
+                    return std::unexpected(std::string("--log-dir needs a folder"));
+                }
+
+                options.LogFolder = MCFileSystem::FromUtf8(arguments[++i]);
+            }
             else if (arg == "--help" || arg == "-h")
             {
                 return std::unexpected(std::string());
+            }
+            else if (arg == "--no-console")
+            {
+                // Handled in main, before anything is written; not a game option.
+                continue;
             }
             else
             {
@@ -228,7 +436,23 @@ int wmain(int argc, wchar_t** argv)
 int main(int argc, char** argv)
 #endif
 {
-    MCConsole::AttachParent();
+    // --no-console: do not write the game's log into the terminal it was started from (a launcher script's window
+    // would otherwise sit behind the game, scrolling); the log still goes to the launch log file.
+    bool wantsConsole = true;
+
+    for (int i = 1; i < argc; i++)
+    {
+#ifdef _WIN32
+        wantsConsole = wantsConsole && std::wstring_view(argv[i]) != L"--no-console";
+#else
+        wantsConsole = wantsConsole && std::string_view(argv[i]) != "--no-console";
+#endif
+    }
+
+    if (wantsConsole)
+    {
+        MCConsole::AttachParent();
+    }
 
     if (const auto allocator = MCInitializeAllocator(); !allocator)
     {
@@ -261,6 +485,9 @@ int main(int argc, char** argv)
         Report(MCConsole::HasOutput() ? std::format("{}\n\n{}", options.error(), UsageText) : options.error(), true);
         return 1;
     }
+
+    // This launch's log (in the user folder's logs folder): from here on, what the game logs is kept for bug reports.
+    StartLaunchLog(options->UserFolder, options->LogFolder, utf8Arguments);
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS))
     {

@@ -71,3 +71,15 @@ std::vector<size_t> RankByDistance(std::span<const float> distances);
 /// formation position).
 /// </summary>
 void SortMoverList(std::span<const std::shared_ptr<MCMover>> movers, MCVector3D goal);
+
+/// <summary>How a move order has its units go: "walk", "run" or "jump", or "-" for an order that is not a move.</summary>
+std::string_view MCOrderGait(const MCTacticalOrder& order);
+
+/// <summary>
+/// Port (co-op diagnostic): logs an order this player gave in a campaign mission, on the host and on a guest alike
+/// (a guest's order was logged only as it left for the host, the host's own not at all, and neither with its gait).
+/// <paramref name="event"/> is "given" for an order carried out at once and "queued" for a waypoint added behind the
+/// units' orders (a click with F9 walk, F10 run or F11 jump held).
+/// </summary>
+void LogCooperativeOrder(std::string_view event, const MCTacticalOrder& order, std::span<const int32_t> parts,
+                         size_t groups);

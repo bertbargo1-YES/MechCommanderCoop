@@ -159,6 +159,7 @@ auto MCTacticalInterface::Init() -> int32_t
     RotateKey = 0x38;
     SelectedEnemy.reset();
     CursorOffset = 0;
+    HandOverArmed = -1;
     ForcingOrder = false;
     ForcedOrder = MCForcedOrder::None;
     return 0;
@@ -297,18 +298,20 @@ auto MCTacticalInterface::TakePlayerKeys() -> void
     // Port: the player's key bindings as they are now (the CONTROLS screen may have changed them since Init).
     Keys = MCKeyBindings::Player();
 
-    // The salvage page's key (alt+S by default) becomes alt+C, the chat page, in multiplayer. Port: unless the player
-    // gave it another key.
+    // The salvage page's key (alt+S by default) becomes alt+C for the multiplayer chat page, except in a campaign
+    // co-op mission where the salvage list remains available. Port: unless the player gave it another key.
     uint32_t& salvageKey = Keys[static_cast<size_t>(MCKeyCommand::SalvagePage)];
 
     if (salvageKey == MCKeyBindings::Defaults()[static_cast<size_t>(MCKeyCommand::SalvagePage)])
     {
-        MCKeyBindings::BindKey(salvageKey, MultiPlayer() != nullptr ? 0x2e : 0x1f, 0);
+        MCKeyBindings::BindKey(salvageKey,
+                               MultiPlayer() != nullptr && !MultiPlayer()->CooperativeCampaign ? 0x2e : 0x1f, 0);
     }
 }
 
 auto MCTacticalInterface::EndScenario() -> void
 {
+    HandOverArmed = -1;
     ClearMechSelection();
     _HighlightedObject.reset();
     CommandParser.reset();
@@ -419,6 +422,50 @@ auto MCTacticalInterface::RemoveMech(int32_t partId) -> void
     }
 }
 
+auto MCTacticalInterface::RemoveHandedOverMech(int32_t partId) -> void
+{
+    std::erase(SelectedMovers, partId);
+
+    // Told while this player still commands it, so it is deselected at once.
+    if (ObjectList() != nullptr)
+    {
+        if (std::shared_ptr<MCBaseObject> object = ObjectList()->FindObjectFromPart(partId); object != nullptr)
+        {
+            MCObjectEvent deselect;
+            deselect.Init(0x1d);
+            object->HandleEvent(deselect);
+        }
+    }
+
+    if (CommandParser != nullptr)
+    {
+        CommandParser->RemoveSubject(partId);
+    }
+
+    if (MechBar->RemoveButton(partId))
+    {
+        MechBar->PlaceButtons(true);
+    }
+}
+
+auto MCTacticalInterface::AddHandedOverMech(int32_t partId, int32_t lance, bool active) -> bool
+{
+    if (MechBar->GetButtonFromID(partId) != nullptr)
+    {
+        return true;
+    }
+
+    AddMech(partId, lance, active, true);
+    const bool added = MechBar->GetButtonFromID(partId) != nullptr;
+
+    if (added)
+    {
+        MechBar->PlaceButtons(true);
+    }
+
+    return added;
+}
+
 auto MCTacticalInterface::UpdateInterface() const -> void
 {
     MechBar->Draw();
@@ -426,8 +473,14 @@ auto MCTacticalInterface::UpdateInterface() const -> void
 
 auto MCTacticalInterface::CallStrike(int32_t strikeType, std::optional<MCVector3D> position,
                                      std::shared_ptr<MCGameObject> target, bool forCommander, bool forClans,
-                                     float delay) -> void
+                                     float delay, int32_t commanderOverride) -> void
 {
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    if (multiplayer != nullptr && !multiplayer->CanUseTacticalSupport())
+    {
+        return;
+    }
+
     const auto entry = std::ranges::find(StrikeTypes, strikeType, &MCStrikeTypeEntry::ObjectType);
 
     if (entry == StrikeTypes.end())
@@ -454,7 +507,18 @@ auto MCTacticalInterface::CallStrike(int32_t strikeType, std::optional<MCVector3
     int32_t commanderId = 0;
     std::shared_ptr<MCTeam> team = InnerSphereTeam();
 
-    if (forCommander)
+    if (commanderOverride >= 0)
+    {
+        const std::shared_ptr<MCCommander> commander = CommanderById(commanderOverride);
+        if (commander == nullptr || commander->GetTeam() == nullptr)
+        {
+            return;
+        }
+
+        commanderId = commanderOverride;
+        team = commander->GetTeam();
+    }
+    else if (forCommander)
     {
         commanderId = HomeCommander()->GetId();
         team = HomeCommander()->GetTeam();
@@ -482,7 +546,7 @@ auto MCTacticalInterface::CallStrike(int32_t strikeType, std::optional<MCVector3
 
     const auto seconds = static_cast<int32_t>(delay);
 
-    if (MultiPlayer() != nullptr && MultiPlayer()->IsServer == 0)
+    if (multiplayer != nullptr && multiplayer->IsServer == 0)
     {
         MultiPlayer()->SendPlayerArtillery(artilleryType, location, seconds);
         return;

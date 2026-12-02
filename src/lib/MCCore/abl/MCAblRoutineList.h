@@ -6,6 +6,10 @@
 // separator token between them, and ")". Most pop their arguments and leave the last slot on the stack holding the
 // result. The ABL name each one runs is given as "ABL name (key)".
 
+#include <array>
+#include <cstdint>
+#include <map>
+
 #include "abl/MCAblRoutines.h"
 #include "abl/MCAblRuntime.h"
 #include "abl/MCAblSymbolTable.h"
@@ -49,8 +53,97 @@ inline constexpr int32_t AblGlobalValueCount = 50;
 /// <summary>Whether <paramref name="object"/> is a mover (mech, vehicle, elemental or mover).</summary>
 bool IsMover(const MCBaseObject& object);
 
-/// <summary>The object a script names by part id: -1 is the object whose brain runs.</summary>
-std::shared_ptr<MCGameObject> FindObject(MCAblRuntime& abl, int32_t partId);
+/// <summary>
+/// Whether a co-op campaign lookup of <paramref name="partId"/> first tries the legacy group-slot alias (an authored
+/// commander/group/member reference remapped to the co-op roster). Only mission scripts hold authored references; a unit
+/// brain's IDs (contacts, targets, its own id) are runtime part IDs, which share the encoding's numeric range with
+/// the three human commanders' units, so aliasing them finds several same-team slot occupants and made the lookup fail.
+/// </summary>
+constexpr bool ShouldApplyLegacyGroupAlias(bool cooperativeCampaign, int32_t partId, bool callerIsUnitBrain)
+{
+    return cooperativeCampaign && !callerIsUnitBrain && partId >= 0x200 && partId < 0x1000;
+}
+
+/// <summary>
+/// Whether the object a runtime part id names directly is one of the same-slot candidates of an ambiguous legacy alias.
+/// Only then does the direct object stand in for the ambiguous alias; a stray direct hit stays unresolved.
+/// </summary>
+template <typename T>
+bool IsLegacyAliasCandidate(const std::vector<std::shared_ptr<T>>& candidates, const std::shared_ptr<T>& direct)
+{
+    return direct != nullptr && std::find(candidates.begin(), candidates.end(), direct) != candidates.end();
+}
+
+/// <summary>Moves the entries for which <paramref name="isCompany"/> holds to the front, keeping each side's order.</summary>
+template <typename T, typename IsCompany> void PutCampaignCompanyFirst(std::vector<T>& list, IsCompany isCompany)
+{
+    std::stable_partition(list.begin(), list.end(), isCompany);
+}
+
+/// <summary>
+/// The runtime commander of a mission's authored commander. The generated co-op scenario reserves commanders 0-2 for the
+/// three human players and moves the mission's authored commanders (0 player side, 1 Clan, 2 Allied) up by three.
+/// </summary>
+constexpr int32_t CooperativeAuthoredCommander(bool cooperativeCampaign, int32_t authoredCommander)
+{
+    return cooperativeCampaign ? authoredCommander + 3 : authoredCommander;
+}
+
+/// <summary>
+/// Decides which repeats of a diagnostic line are worth writing. A mission script can repeat the same call every tick, so
+/// logging each one buried the log (about 620,000 lines in one MIS0305 mission). Each distinct key logs its first call, a
+/// call that <paramref name="always"/> marks (a state change) and the 100th, 1,000th, 10,000th and 100,000th repeat, so
+/// the scale of the repetition stays visible.
+/// </summary>
+class AblDiagnosticThrottle
+{
+public:
+    using Key = std::array<int32_t, 5>;
+
+    bool ShouldLog(const Key& key, bool always = false)
+    {
+        const int64_t seen = ++counts_[key];
+        return always || seen == 1 || seen == 100 || seen == 1000 || seen == 10000 || seen == 100000;
+    }
+
+    int64_t Count(const Key& key) const
+    {
+        const auto found = counts_.find(key);
+        return found == counts_.end() ? 0 : found->second;
+    }
+
+private:
+    std::map<Key, int64_t> counts_;
+};
+
+/// <summary>Whether a runtime commander is one of the three human players' (commanders 0-2) in a co-op campaign.</summary>
+constexpr bool IsCooperativeHumanCommander(int32_t commanderId)
+{
+    return commanderId >= 0 && commanderId <= 2;
+}
+
+/// <summary>
+/// The runtime part id of a unit a mission script names by its authored (single-player) part id, or the id unchanged
+/// when it is not an encoded commander 0-2 id or the game is not a co-op campaign. Part ids encode
+/// 0x200 + (commander * 32 + group) * 12 + member, so the shift is three commanders.
+/// </summary>
+constexpr int32_t CooperativeAuthoredPartId(bool cooperativeCampaign, int32_t partId)
+{
+    constexpr int32_t firstPartId = 0x200;
+    constexpr int32_t commanderStride = 32 * 12;
+    const bool authoredCommanderRange = partId >= firstPartId && partId < firstPartId + 3 * commanderStride;
+    return cooperativeCampaign && authoredCommanderRange ? partId + 3 * commanderStride : partId;
+}
+
+/// <summary>
+/// The object a script names by part id: -1 is the object whose brain runs. With <paramref name="preferAuthoredForces"/>
+/// (status and creation questions, where a script's numbers are the mission's authored enemy and ally ids) a co-op
+/// reference to authored commander 1 or 2 means the Clan or Allied force, not the human players that now hold those
+/// commanders. <paramref name="preferHumanDirect"/> (distance questions, whose scripts may also pass runtime ids)
+/// lets a live unit of a human commander at exactly that part id win over the authored reading.
+/// </summary>
+std::shared_ptr<MCGameObject> FindObject(MCAblRuntime& abl, int32_t partId, bool* usedLegacyGroupAlias = nullptr,
+                                         bool preferAuthoredForces = false, bool preferHumanDirect = false);
 
 /// <summary>Whether <paramref name="partId"/> names a group of movers (1..0x1ff) rather than one object.</summary>
 bool IsGroupId(int32_t partId);
@@ -256,6 +349,8 @@ MCAblTypeId ExecHbObjTypeId(MCAblRuntime& abl);
 MCAblTypeId ExecHbTerrainObjectId(MCAblRuntime& abl);
 /// <summary>ABL getvehiclepartid (136).</summary>
 MCAblTypeId ExecHbVehicleId(MCAblRuntime& abl);
+/// <summary>ABL getvehicleid: resolves a mission force/group/member to its current mover part ID.</summary>
+MCAblTypeId ExecHbGetVehicleId(MCAblRuntime& abl);
 /// <summary>ABL getweaponammo (137).</summary>
 MCAblTypeId ExecHbGetWeaponAmmo(MCAblRuntime& abl);
 /// <summary>ABL getsensorsworking (142).</summary>

@@ -373,6 +373,16 @@ auto MCScrollPane::ForwardToChildren(MCGuiEvent& event) -> void
     }
 }
 
+auto MCScrollPane::FindObject(int32_t xPos, int32_t yPos) -> std::shared_ptr<MCGuiObject>
+{
+    if (!MCPointInBox(xPos, yPos, GlobalX(), GlobalY(), WinWidth, WinHeight))
+    {
+        return nullptr;
+    }
+
+    return MCLogObject::FindObject(xPos, yPos);
+}
+
 auto MCScrollPane::ScrollToRow(int32_t row) -> void
 {
     const auto rowTop = static_cast<float>(Child(0)->Height() * row);

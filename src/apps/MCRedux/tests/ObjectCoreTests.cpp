@@ -176,6 +176,52 @@ TEST_CASE("team contacts: getContacts keeps the enemies and sorts every contact 
     CHECK_EQ(found[4], 0x206);
 }
 
+/// <summary>
+/// Session of 2026-11-19 ("Sensors stopped working" after MIS0103 was retried six times, the eighth mission of the
+/// sitting): a sensor's first scan waited 0.1 s for every sensor the process had made before it, and each mission
+/// makes a new pool of 65, so every mission of a sitting started its scans 6.5 s later than the one before (45.75 to
+/// 52.15 s in the eighth). The first scan is staggered by the sensor's place in its own pool now, so every mission
+/// starts as the first one does.
+/// </summary>
+TEST_CASE("sensors: every pool's first scans start between 0.25 and 6.65 s, however many pools came before")
+{
+    // The stagger inside one pool of 65: 0.25 s, then 0.1 s a sensor.
+    CHECK(std::abs(MCSensorFirstScanTime(0) - 0.25f) < 0.001f);
+    CHECK(std::abs(MCSensorFirstScanTime(64) - 6.65f) < 0.001f);
+
+    // Eight pools one after the other, as a sitting of eight missions makes them. The process's count goes on rising
+    // (it used to set the first scan: the eighth pool's would have been 45.75 to 52.15 s), and every pool's sensors
+    // first scan at the same times as the first pool's.
+    const int32_t before = MCSensorSystem::NumSensorsMade;
+    const MCSensorSystemManager first;
+    const float firstPoolFirst = first.Sensor(0).NextScanTime;
+    const float firstPoolLast = first.Sensor(MCSensorSystemManager::InitialSensors - 1).NextScanTime;
+    CHECK_EQ(firstPoolFirst, MCSensorFirstScanTime(0));
+    CHECK_EQ(firstPoolLast, MCSensorFirstScanTime(MCSensorSystemManager::InitialSensors - 1));
+
+    for (int32_t mission = 2; mission <= 8; ++mission)
+    {
+        const MCSensorSystemManager pool;
+        CHECK_EQ(pool.Sensor(0).NextScanTime, firstPoolFirst);
+        CHECK_EQ(pool.Sensor(MCSensorSystemManager::InitialSensors - 1).NextScanTime, firstPoolLast);
+    }
+
+    CHECK_EQ(MCSensorSystem::NumSensorsMade, before + 8 * MCSensorSystemManager::InitialSensors);
+
+    // A sensor made past the pool's 65 (a mission with more) follows on from the last, not from the process's count.
+    MCSensorSystemManager grown;
+    std::shared_ptr<MCSensorSystem> extra;
+
+    for (int32_t i = 0; i <= MCSensorSystemManager::InitialSensors; ++i)
+    {
+        extra = grown.NewSensor();
+    }
+
+    REQUIRE(extra != nullptr);
+    CHECK_EQ(extra->Id, MCSensorSystemManager::InitialSensors);
+    CHECK_EQ(extra->NextScanTime, MCSensorFirstScanTime(MCSensorSystemManager::InitialSensors));
+}
+
 /// <summary>A sensor's contacts are ids with slots too; the original held 200 and missed the rest (OB-145).</summary>
 TEST_CASE("sensors: a sensor holds every contact in range, past the original's 200")
 {

@@ -136,5 +136,28 @@ void DrawTonnageBar(const MCPane& pane, int32_t xPos, int32_t fill);
 /// Writes a unit's weapons (short, medium, then long range, as "count name") and its sensors, ECM and probes down the
 /// right of a store row in the green font.
 /// </summary>
-/// <returns>The last line written, or none.</returns>
-std::optional<std::string> DrawInventoryList(MCInventoryList& inventory, MCLogPort& port);
+/// <returns>The last line written, or none. <paramref name="linesWritten"/>, when given, gets how many lines were written.</returns>
+std::optional<std::string> DrawInventoryList(MCInventoryList& inventory, MCLogPort& port,
+                                             int32_t* linesWritten = nullptr);
+
+/// <summary>
+/// Co-op campaign: writes "Pilot required" (red) or "No pilot required" (green) at (<paramref name="xPos"/>,
+/// <paramref name="yPos"/>) of <paramref name="port"/>; a vehicle's store row, inventory row and Mech Bay row each
+/// choose the place. With <paramref name="unableToRepair"/> (a refit or ammo truck, which nothing repairs) a red
+/// "UNABLE TO REPAIR!" is written on the line beneath.
+/// </summary>
+void DrawVehiclePilotLine(MCLogPort& port, int32_t xPos, int32_t yPos, bool pilotRequired,
+                          bool unableToRepair = false);
+
+/// <summary>
+/// Co-op campaign: battle rating points the Mech Bay's gauge shows for one percentage point of attack modifier of a
+/// pilot against a chassis (a lowest-rank pilot in a heavy loses 25 points to hit, which the gauge shows as 2500).
+/// </summary>
+inline constexpr int32_t BattleRatingPerHitPoint = 100;
+
+/// <summary>
+/// Draws the battle rating gauge (the capsule with the lightning bolt, art <c>lsrupm09.tga</c>) of a Mech Bay row into
+/// <paramref name="work"/>: a bar of 80 pixels at a rating of 18010, with the pilot modifier (in rating points)
+/// added on top as a red extension for a good fit, or eating into it as a dark top for a poor one.
+/// </summary>
+void DrawBattleRatingGauge(MCLogPort& work, int32_t rating, int32_t pilotModifier);

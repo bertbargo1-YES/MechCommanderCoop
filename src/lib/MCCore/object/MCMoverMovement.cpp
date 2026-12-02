@@ -26,15 +26,17 @@ namespace
 
     /// <summary>
     /// The jumping the path finders allow, as calcMovePath and calcEscapePath each repeat it: 8 offsets at no cost,
-    /// or the mover's jump range when an AI mover in single player. An elemental away from its last target
-    /// (or without one) sets JumpOnBlocked.
+    /// or the mover's jump range when an AI mover in single player (port: or in a cooperative campaign, where the
+    /// enemy is the same AI the single-player campaign has; without it its jump-jet mechs never planned a jump and
+    /// stood on a river bank in MCX0304). An elemental away from its last target (or without one) sets JumpOnBlocked.
     /// </summary>
     void SetUpPathJumps(MCMover& mover, MCPathSearch& search, int32_t& numOffsets, int32_t& jumpCost)
     {
         jumpCost = 0;
         numOffsets = 8;
 
-        if (mover.Pilot.lock()->OnHomeTeam() == 0 && MultiPlayer() == nullptr)
+        if (mover.Pilot.lock()->OnHomeTeam() == 0 &&
+            (MultiPlayer() == nullptr || MultiPlayer()->CooperativeCampaign))
         {
             mover.GetJumpRange(numOffsets, jumpCost);
         }

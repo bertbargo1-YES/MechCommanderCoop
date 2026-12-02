@@ -58,7 +58,7 @@ auto MCWeaponShotInfo::Init(std::shared_ptr<MCGameObject> shooter, int32_t weapo
 {
     Attacker = shooter;
 
-    if (MultiPlayer() == nullptr && shooter != nullptr)
+    if (DifficultyScalesCombat() && shooter != nullptr)
     {
         // The difficulty scales the player's shots, and the enemy's mechs, vehicles, elementals and turrets.
         const MCObjectClass shooterClass = shooter->ObjectClass;

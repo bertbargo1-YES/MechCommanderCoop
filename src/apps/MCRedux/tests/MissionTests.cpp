@@ -10,6 +10,7 @@
 #include "object/MCBattleMechType.h"
 #include "object/MCMechGameSystem.h"
 #include "object/MCMechControlData.h"
+#include "object/MCMasterComponent.h"
 #include "object/MCMover.h"
 #include "object/MCMoverGameSystem.h"
 #include "object/MCObjectType.h"
@@ -470,4 +471,157 @@ TEST_CASE_ISOLATED("game: mission 3's mechs preload full-size part shapes")
 
     std::cout << std::format("  {} mech types, {} preloaded part shapes\n", trees.size(), shapes);
     CHECK(shapes > 0);
+}
+
+namespace
+{
+    /// <summary>Whether inventory item <paramref name="item"/> of <paramref name="mech"/> is an ammunition bin.</summary>
+    bool ReviewIsAmmoBin(const MCBattleMech& mech, uint8_t item)
+    {
+        return item != 0xff && item < mech.Inventory.size() &&
+               MasterComponentList[mech.Inventory[item].MasterID].Form == MCComponentForm::Ammo;
+    }
+
+    /// <summary>
+    /// The live ammunition bins that destroying body location <paramref name="location"/> hits: its own spaces and, for a
+    /// side torso, its arm's (DestroyBodyLocation goes on into the arm).
+    /// </summary>
+    int32_t ReviewAmmoBinsLost(const MCBattleMech& mech, int32_t location)
+    {
+        int32_t bins = 0;
+        const auto count = [&](int32_t at)
+        {
+            for (const MCCriticalSpace& space : mech.BodyAt(at).CriticalSpaces)
+            {
+                if (ReviewIsAmmoBin(mech, space.InventoryID) && mech.Inventory[space.InventoryID].Health > 0)
+                {
+                    bins++;
+                }
+            }
+        };
+
+        count(location);
+
+        if (location == MechLeftTorso)
+        {
+            count(MechLeftArm);
+        }
+        else if (location == MechRightTorso)
+        {
+            count(MechRightArm);
+        }
+
+        return bins;
+    }
+}
+
+/// <summary>
+/// The Mad Cat A of 2026-11-19 that died on the guest and lived on the host (code review; fixed
+/// 2026-12-01). The host rolls a critical hit on a location while it still stands (CalcCriticalHit marks the space hit
+/// and hits its item), so the location's destruction a moment later passes that space over. A guest applies the host's
+/// hits as they arrive and its critical hits a frame later: it destroys the location first (every space hit) and then
+/// takes the host's critical on a space already hit. HitInventoryItem ran its "destroyed" branch whenever the item's
+/// health was 0 (since 2b69794 it stays at 0 instead of going below), so an ammunition bin exploded a second time and
+/// the pilot took 2 more wounds. The branch now runs only on the hit that destroys the component. Both orders are
+/// replayed here on one mech of mission 1, with the bins emptied so that only the pilot's injury (AmmoExplosion's
+/// Injure(2, 1), before its damage) is measured: every order gives the same 2 wounds.
+/// </summary>
+TEST_CASE_ISOLATED("game: a critical hit on an ammunition bin that is already destroyed does not explode it again")
+{
+    if (!MCTestGame::Available())
+    {
+        return;
+    }
+
+    REQUIRE(MCTestGame::StartMission(1));
+
+    // A mech with an ammunition bin (health 1: one critical destroys it) in a side torso or an arm, the only live bin
+    // that destroying that location hits.
+    std::shared_ptr<MCBattleMech> mech;
+    int32_t location = -1;
+    int32_t space = -1;
+
+    for (int32_t partId = MCMover::FirstPartId; partId < MCMover::EndPartId && mech == nullptr; partId++)
+    {
+        const std::shared_ptr<MCMover> mover = GetMoverFromPartId(partId);
+
+        if (mover == nullptr || mover->ObjectClass != MCObjectClass::BattleMech || mover->GetPilot() == nullptr ||
+            mover->IsDestroyed() != 0 || mover->IsDisabled() != 0)
+        {
+            continue;
+        }
+
+        const auto candidate = std::static_pointer_cast<MCBattleMech>(mover);
+
+        for (int32_t at = MechLeftTorso; at <= MechRightArm && mech == nullptr; at++)
+        {
+            const std::vector<MCCriticalSpace>& spaces = candidate->BodyAt(at).CriticalSpaces;
+
+            for (int32_t index = 0; index < std::ssize(spaces) && index < 15; index++)
+            {
+                const uint8_t item = spaces[static_cast<size_t>(index)].InventoryID;
+
+                if (ReviewIsAmmoBin(*candidate, item) && candidate->Inventory[item].Health == 1 &&
+                    ReviewAmmoBinsLost(*candidate, at) == 1)
+                {
+                    mech = candidate;
+                    location = at;
+                    space = index;
+                    break;
+                }
+            }
+        }
+    }
+
+    REQUIRE(mech != nullptr);
+    const std::shared_ptr<MCMechWarrior> pilot = mech->GetPilot();
+    REQUIRE(pilot != nullptr);
+
+    for (MCInventoryItem& item : mech->Inventory)
+    {
+        if (MasterComponentList[item.MasterID].Form == MCComponentForm::Ammo)
+        {
+            item.Amount = 0;
+        }
+    }
+
+    const std::vector<MCInventoryItem> inventory = mech->Inventory;
+    const std::vector<MCBodyLocation> body = mech->Body;
+
+    // The host's order: the critical while the location stands (CalcCriticalHit's two steps, as HandleCriticalHit
+    // replays them), then the location destroyed.
+    pilot->Wounds = 0.0f;
+    pilot->Status = 0;
+    mech->HandleCriticalHit(location, space);
+    mech->DestroyBodyLocation(location);
+    const float hostWounds = pilot->Wounds;
+
+    // The guest's order: the location destroyed by the replayed hits, then the host's critical a frame later.
+    mech->Inventory = inventory;
+    mech->Body = body;
+    pilot->Wounds = 0.0f;
+    pilot->Status = 0;
+    mech->DestroyBodyLocation(location);
+    const float guestWoundsBeforeCritical = pilot->Wounds;
+    mech->HandleCriticalHit(location, space);
+    const float guestWounds = pilot->Wounds;
+
+    // A second critical on the same bin on the host (CalcCriticalHit does not skip a space already hit): the same.
+    mech->Inventory = inventory;
+    mech->Body = body;
+    pilot->Wounds = 0.0f;
+    pilot->Status = 0;
+    mech->HandleCriticalHit(location, space);
+    mech->HandleCriticalHit(location, space);
+    const float hostTwiceWounds = pilot->Wounds;
+
+    std::cout << std::format("  part {} ({}), location {}, space {}: host order {} wounds, guest order {} then {}, "
+                             "host twice {}\n",
+                             mech->PartId, mech->DebugStatus, location, space, hostWounds, guestWoundsBeforeCritical,
+                             guestWounds, hostTwiceWounds);
+    CHECK_EQ(hostWounds, 2.0f);
+    CHECK_EQ(guestWoundsBeforeCritical, 2.0f);
+    // The guest's pilot has the host's wounds for the same hits (it had 2 more), and a second critical adds none.
+    CHECK_EQ(guestWounds, 2.0f);
+    CHECK_EQ(hostTwiceWounds, 2.0f);
 }

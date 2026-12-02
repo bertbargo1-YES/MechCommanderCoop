@@ -140,6 +140,13 @@ protected:
     /// </summary>
     void InitBackground(MCFitIniFile& file, const ElementHeader& header);
 
+    /// <summary>
+    /// Port: gives every button whose grey picture is its lit picture, pixel for pixel, a grey picture made the way
+    /// the screen's other buttons are greyed (<see cref="MCGreyLook"/>). Called once the elements are made; a screen
+    /// with no properly greyed button to learn from is left as it is.
+    /// </summary>
+    void GreyButtonsWithoutGreyArt();
+
 private:
     /// <summary>The element objects the screen made (by element number; null for the screen and types not made).</summary>
     std::vector<MCGuiOwned<MCGuiObject>> _Made;

@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "object/MCGroundVehicle.h"
 #include "object/MCGroundVehicleGameSystem.h"
+#include "ai/MCRefit.h"
 #include "ai/MCTacticalOrder.h"
 #include "camera/MCCamera.h"
 #include "gui/MCGuiSystem.h"
@@ -42,6 +43,7 @@
 #include "object/MCSmokeType.h"
 #include "object/MCEffectSystem.h"
 #include "object/MCMechWarrior.h"
+#include "object/MCMoverGameSystem.h"
 #include "sound/MCSoundSystem.h"
 #include "terrain/MCTerrain.h"
 #include "object/MCObjectType.h"
@@ -56,6 +58,15 @@ auto MCGroundVehicle::CalcAttackChance(std::shared_ptr<MCGameObject> target, int
     if (weaponIndex < NumOther || NumOther + NumWeapons <= weaponIndex)
     {
         return -1000.0f;
+    }
+
+    // A pilot-required company vehicle is handled as a mech of its tonnage: the pilot's rank against the weight
+    // class (the co-op campaign's table). Scripted, enemy and exempt crews have no such modifier, as before.
+    const std::shared_ptr<MCMechWarrior> pilot = Pilot.lock();
+
+    if (HasCampaignPilot && pilot != nullptr)
+    {
+        modifiers += PilotChassisModifier(static_cast<int8_t>(pilot->Rank), WeightClassOfTonnage(Tonnage), true);
     }
 
     return MCMover::CalcAttackChance(target, aimLocation, targetTime, weaponIndex, modifiers, range, targetPoint);
@@ -132,6 +143,33 @@ auto MCGroundVehicle::CalcCriticalHitV(int32_t& hitLocation) -> int
         roll -= GroundVehicleCriticalHitTable[hitLocation];
         hitLocation++;
     } while (hitLocation < 11);
+
+    // A company vehicle with a campaign pilot: the crew-hurt critical never injures or kills the pilot (it has no
+    // effect), and the pilot's Piloting skill can keep the vehicle going through a movement-impairing critical
+    // (engine knocked out, immobilized, drive damage), as it keeps a mech on its feet. The roll is the mech's
+    // (a roll of 0-99 against the Piloting skill, no leg or gyro modifiers) with the same Piloting experience.
+    if (HasCampaignPilot)
+    {
+        const bool movementCritical =
+            hitLocation == 4 || hitLocation == 7 || hitLocation == 8 || (hitLocation == 9 && Chassis == 2);
+
+        if (hitLocation == 3)
+        {
+            hitLocation = 0;
+        }
+        else if (movementCritical && Pilot.lock() != nullptr)
+        {
+            MCMechWarrior& pilot = *Pilot.lock();
+            const bool failed = static_cast<double>(pilot.Skills[SkillPiloting]) <= static_cast<double>(RandomNumber(100));
+            pilot.SkillPoints[SkillPiloting] += SkillTry[0];
+
+            if (!failed)
+            {
+                pilot.SkillPoints[SkillPiloting] += SkillSuccess[0];
+                hitLocation = 0;
+            }
+        }
+    }
 
     if (MultiPlayer() != nullptr)
     {
@@ -271,6 +309,15 @@ auto MCGroundVehicle::HandleWeaponHit(MCWeaponShotInfo& shotInfo, int addMultipl
 
     if (IsDestroyed() != 0)
     {
+        return 0;
+    }
+
+    // A refit or ammo truck spending refit points (the host's chunk after a round of repairs) is not being shot: the
+    // points are its turret armor, which they lower by design. Take them off and stop, so the truck does not count a
+    // hit, hear of an attacker or call "under attack" every time it repairs a unit. Real fire still does all of that.
+    if (IsRefitBurnCause(shotInfo.MasterId))
+    {
+        Armor[GroundVehicleTurret].CurArmor = std::max(0.0f, Armor[GroundVehicleTurret].CurArmor - shotInfo.Damage);
         return 0;
     }
 
@@ -537,7 +584,7 @@ namespace
             if (vehicle.DistanceFrom(enemyPosition) < Scenario()->MaxVisualRange)
             {
                 Terrain()->MarkRadiusSeen(vehicle.Position, vehicle.Frame.J, 360.0f, Scenario()->FireVisualRange,
-                                          seenBy);
+                                          seenBy, vehicle.PartId);
                 return;
             }
         }

@@ -7,6 +7,9 @@
 #include "ai/MCScenarioMap.h"
 #include "lib/MCFatal.h"
 #include "lib/MCFile.h"
+#include "main/MCCoopDiagnostics.h"
+#include "main/MCMissionGlobals.h"
+#include "network/MCMultiPlayer.h"
 #include "object/MCBattleMech.h"
 #include "object/MCBattleMechType.h"
 #include "object/MCMechGameSystem.h"
@@ -41,6 +44,21 @@ namespace
         }
     }
 
+    /// <summary>
+    /// Whether path step <paramref name="step"/> can be chunk step <paramref name="index"/>: a chunk holds a walk of
+    /// neighbouring cells (a direction of 0 to 7, three bits), so a jump step (a longer offset) cannot be in it.
+    /// </summary>
+    /// <remarks>
+    /// Port fix: the original never built such a chunk in multiplayer, where enemy AI planned no jumps (see
+    /// SetUpPathJumps); with jumps planned in a co-op campaign a path with a jump step spilled its direction into the
+    /// other bits and the chunk check ended the game ("Bad mech movechunk"). The chunk now ends before the jump; the
+    /// jump itself reaches the other players through the mech's status chunk.
+    /// </remarks>
+    bool StepFitsChunk(const MCPathStep& step)
+    {
+        return step.Direction <= 7;
+    }
+
     /// <summary>Makes the chunk a single step at the mover's cell.</summary>
     void SetChunkAtMover(MCMoveChunk& chunk, MCMover& mover)
     {
@@ -48,6 +66,63 @@ namespace
         chunk.StepPos[0] = {objPosition->TileR, objPosition->TileC, objPosition->CellR, objPosition->CellC};
         chunk.StepRelPos = {};
         chunk.NumSteps = 1;
+    }
+
+    static_assert(MCChunkFarStepCells == MapCellDim, "a far step is one map tile away");
+
+    /// <summary>
+    /// Port diagnostic (co-op): a move chunk kept at the mover because its path's current step lies more than a tile
+    /// away (<see cref="MCChunkStaysAtMover"/>). The question it answers is where that path was planned from: on
+    /// 2026-11-24 the tanks planned from their last valid position (a vehicle on a blocked cell does), which was
+    /// already far off, and no line showed how it got there. One line per mover in 10 s, with how many such chunks
+    /// since its line before.
+    /// </summary>
+    void LogFarStepChunk(MCMover& mover, const MCMovePath& path, const MCPathStep& current)
+    {
+        struct Last
+        {
+            float Time = -1.0e9f;
+            int32_t Since = 0;
+        };
+        static std::unordered_map<int32_t, Last> last;
+        static uint32_t lastMission = 0;
+
+        if (CooperativeDiagnosticMissionChanged(lastMission))
+        {
+            last.clear();
+        }
+
+        Last& previous = last[mover.PartId];
+        previous.Since++;
+
+        if (ScenarioTime >= previous.Time && ScenarioTime - previous.Time < 10.0f)
+        {
+            return;
+        }
+
+        const std::shared_ptr<const MCObjectPosition> cell = mover.GetObjPosition();
+        const MCScenarioMap& map = GameMap();
+        const bool cellPassable =
+            cell != nullptr && map.OnMap(cell->TileR, cell->TileC) &&
+            map.Map[static_cast<size_t>(cell->TileR * map.Width + cell->TileC)].GetCellPassable(cell->CellR,
+                                                                                                 cell->CellC) != 0;
+        const std::shared_ptr<MCMechWarrior> pilot = mover.GetPilot();
+        const MCVector3D at = mover.GetPosition();
+        const MCVector3D step = current.Destination;
+        const MCVector3D first = path.StepList[0].Destination;
+        const MCVector3D lastValid = mover.LastValidPosition;
+        const double stepOff = std::sqrt(static_cast<double>(step.X - at.X) * (step.X - at.X) +
+                                         static_cast<double>(step.Y - at.Y) * (step.Y - at.Y));
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP_CHUNK;event=far-step;t={:.1f};part={};name={};commander={};at=({:.0f},{:.0f});cellPassable={};"
+            "step=({:.0f},{:.0f});stepOff={:.0f};curStep={};numSteps={};firstStep=({:.0f},{:.0f});"
+            "lastValid=({:.0f},{:.0f});order={};pathType={};globalStep={};chunks={}",
+            ScenarioTime, mover.PartId, mover.DebugStatus, mover.GetCommanderId(), at.X, at.Y, cellPassable, step.X,
+            step.Y, stepOff, path.CurStep, path.NumSteps, first.X, first.Y, lastValid.X, lastValid.Y,
+            pilot != nullptr ? static_cast<int32_t>(pilot->CurTacOrder.Code) : -1,
+            pilot != nullptr ? static_cast<int32_t>(pilot->MoveOrders.PathType) : -1, path.GlobalStep,
+            previous.Since));
+        previous = Last{ScenarioTime, 0};
     }
 
     /// <summary>The text of one chunk for the debug dump.</summary>
@@ -66,6 +141,25 @@ namespace
         text += std::format("run = {}\n", chunk.Run != 0 ? 'T' : 'F');
         return text;
     }
+}
+
+bool IgnoreEmptyMoveChunk(MCMover& mover, uint32_t data)
+{
+    if (!IsEmptyMoveChunkWord(data))
+    {
+        return false;
+    }
+
+    static MCOncePerMission<int32_t> loggedParts;
+
+    if (loggedParts.First(mover.PartId) && MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+    {
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP_CHUNK;event=empty-ignored;part={};name={};at=({:.0f},{:.0f})", mover.PartId, mover.DebugStatus,
+            mover.GetPosition().X, mover.GetPosition().Y));
+    }
+
+    return true;
 }
 
 auto DebugMoveChunk(MCMover& mover, const MCMoveChunk& chunk1, std::optional<MCMoveChunk> chunk2) -> void
@@ -125,6 +219,19 @@ auto MCMoveChunk::Build(MCMover& mover, const MCMovePath& path1, const MCMovePat
             if (!onCurrentStep && CellDirToCell(StepPos[0][0], StepPos[0][1], StepPos[0][2], StepPos[0][3],
                                                 current.TileR, current.TileC, current.CellR, current.CellC) == -2)
             {
+                // Port fix (co-op): a step more than a tile off keeps the chunk at the mover's cell, where
+                // SetChunkAtMover put it (see MCChunkStaysAtMover).
+                if (MCChunkStaysAtMover(MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign,
+                                        StepPos[0][0] * MapCellDim + StepPos[0][2],
+                                        StepPos[0][1] * MapCellDim + StepPos[0][3],
+                                        current.TileR * MapCellDim + current.CellR,
+                                        current.TileC * MapCellDim + current.CellC))
+                {
+                    LogFarStepChunk(mover, path1, current);
+                    FinishBuild(mover);
+                    return;
+                }
+
                 onCurrentStep = true; // not next to the current step: start the chunk from it
             }
 
@@ -148,7 +255,17 @@ auto MCMoveChunk::Build(MCMover& mover, const MCMovePath& path1, const MCMovePat
 
             for (int32_t i = 0; i < NumSteps; i++)
             {
-                CopyChunkStep(*this, index++, path1.StepList[static_cast<size_t>(firstStep + i)]);
+                const MCPathStep& step = path1.StepList[static_cast<size_t>(firstStep + i)];
+
+                if (!StepFitsChunk(step))
+                {
+                    // A jump step: the chunk ends before it, and nothing of the next leg is added.
+                    NumSteps = i;
+                    roomLeft = false;
+                    break;
+                }
+
+                CopyChunkStep(*this, index++, step);
             }
 
             NumSteps++;
@@ -158,9 +275,10 @@ auto MCMoveChunk::Build(MCMover& mover, const MCMovePath& path1, const MCMovePat
 
         if (roomLeft && nextLeg && path2.NumStepsWhenNotPaused > 0 && NumSteps < MaxSteps)
         {
-            const int32_t extraSteps = std::min(MaxSteps - NumSteps, path2.NumSteps);
+            int32_t extraSteps = std::min(MaxSteps - NumSteps, path2.NumSteps);
+            const int32_t wantedSteps = extraSteps;
 
-            for (int32_t i = 0; i < extraSteps; i++)
+            for (int32_t i = 0; i < wantedSteps; i++)
             {
                 Assert(index < MaxSteps, static_cast<uint32_t>(index),
                        " MoveChunk.build: path2 and bad curStep > MOVECHUNK_NUM_STEPS ");
@@ -168,6 +286,13 @@ auto MCMoveChunk::Build(MCMover& mover, const MCMovePath& path1, const MCMovePat
                 // Port fix: the original writes past stepPos[] when the assert above fails.
                 if (index >= MaxSteps)
                 {
+                    break;
+                }
+
+                if (!StepFitsChunk(path2.StepList[static_cast<size_t>(i)]))
+                {
+                    // A jump in the next leg: the chunk ends before it.
+                    extraSteps = i;
                     break;
                 }
 

@@ -179,6 +179,8 @@ public:
     virtual float GetExplDmg() { return 0.0f; }
     /// <summary>Adds <paramref name="numItems"/> of item <paramref name="itemId"/> to the salvage the object leaves.</summary>
     virtual void AddSalvage(uint8_t itemId, uint8_t numItems) {}
+    /// <summary>Clears the object's salvage before applying an authoritative co-op capture snapshot.</summary>
+    virtual void ClearSalvage() {}
     /// <summary>The salvage the object leaves, in the order it was added (none here).</summary>
     virtual std::span<const MCSalvageItem> GetSalvage() { return {}; }
     /// <summary>The turn the object was last on screen.</summary>
@@ -232,3 +234,14 @@ public:
 extern std::array<int32_t, 9> ObjCellArray;
 /// <summary>How close an enemy mover must be to block a capture.</summary>
 extern float BlockCaptureRange;
+/// <summary>
+/// Display-only cheat of the co-op host (the "/" key): enemy movers draw as visible contacts, and the tactical map lists
+/// them, whatever the team's sensors and line of sight say. Simulation, AI, scripts and targeting do not use it.
+/// </summary>
+extern bool DisplayAllContacts;
+
+/// <summary>The contact type to draw an enemy mover by: visual (1) while <see cref="DisplayAllContacts"/> is on.</summary>
+inline int32_t DisplayedContactType(int32_t contactType)
+{
+    return DisplayAllContacts ? 1 : contactType;
+}

@@ -8,6 +8,7 @@
 #include "logistics/MCMissionLogisticsBridge.h"
 #include "logistics/MCRepairScreen.h"
 #include "main/MCGamePaths.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCLogistics.h"
 #include "main/MCLogisticsShared.h"
 #include "object/MCBattleMech.h"
@@ -27,10 +28,17 @@ auto MCLogMechList::Position(int32_t index) const -> size_t
 auto MCLogMechList::Delete(size_t position) -> void
 {
     const std::shared_ptr<MCLogMech> mech = Mechs[position];
+    const std::shared_ptr<MCLogistics> logistics = GlobalLog();
 
-    if (GlobalLog() != nullptr && GlobalLog()->RepairScreen != nullptr)
+    // Profile parsing uses temporary widgetless lists. Only remove a repair row when that mech actually owns one and
+    // it is parented by the live repair screen; a non-null screen does not imply every list entry has GUI widgets.
+    if (mech != nullptr && mech->RepairBlock != nullptr && logistics != nullptr && logistics->RepairScreen != nullptr)
     {
-        GlobalLog()->RepairScreen->UnitPane->RemoveChild(*mech->RepairBlock);
+        const std::shared_ptr<MCScrollPane> unitPane = logistics->RepairScreen->UnitPane;
+        if (unitPane != nullptr && mech->RepairBlock->Parent.lock() == unitPane)
+        {
+            unitPane->RemoveChild(*mech->RepairBlock);
+        }
     }
 
     Mechs.erase(Mechs.begin() + static_cast<ptrdiff_t>(position));
@@ -66,6 +74,7 @@ auto MCLogMechList::AddMech(std::string_view fileName, bool required, bool sorte
 auto MCLogMechList::ReplaceMech(MCPacketFile& file, int32_t packet) -> int32_t
 {
     int32_t pilot = 0;
+    uint32_t cooperativeMechID = 0;
     {
         MCFitIniFile profile;
         int32_t result = file.SeekPacket(packet);
@@ -86,10 +95,17 @@ auto MCLogMechList::ReplaceMech(MCPacketFile& file, int32_t packet) -> int32_t
         return 5;
     }
 
+    cooperativeMechID = (*found)->CooperativeMechID;
+
     // Port fix (OB-090): the original freed the mech but not its widgets, which went on pointing at it (the repair
     // block from the repair screen's list), nor its other names. The port deletes it whole.
     Delete(static_cast<size_t>(found - Mechs.begin()));
-    AddMech(file, packet);
+    if (std::shared_ptr<MCLogMech> replacement = AddMech(file, packet); replacement != nullptr)
+    {
+        // Older mission result packets may omit the persistent identity; replacement by pilot still identifies the
+        // existing company mech in that case.
+        replacement->CooperativeMechID = cooperativeMechID != 0 ? cooperativeMechID : replacement->CooperativeMechID;
+    }
     return 0;
 }
 
@@ -297,6 +313,8 @@ auto MCLogMechList::AddMech(MCFitIniFile& file, bool required, bool sorted, bool
     mech->Deployed = file.Read<bool>("Deployed").value_or(false);
     mech->Required = file.Read<bool>("Required").value_or(false);
     mech->NotMineYet = file.Read<bool>("NotMineYet").value_or(false);
+    mech->CooperativeOwnerSlot = file.Read<uint32_t>("CoopOwnerSlot").value_or(0xffffffffU);
+    mech->CooperativeMechID = file.Read<uint32_t>("CoopMechID").value_or(0);
     mech->PilotIndex = file.Read<int32_t>("Pilot").value_or(-1);
     CheckKey(ReadText(file, "MechType", 0x28, text), 9);
 
@@ -497,6 +515,106 @@ auto MCLogMechList::AddMech(std::shared_ptr<MCLogMech> mech, bool sorted) -> voi
     }
 
     Mechs.insert(position, std::move(mech));
+}
+
+auto MCLogMechList::ApplyCooperativeProfile(int32_t index, MCFitIniFile& file, bool allowIdentityChange) -> bool
+{
+    LogCooperativeCampaignDiagnostic(std::format("MCLogMechList: apply profile begin index={} count={}", index,
+                                                  GetMechCount()));
+    std::shared_ptr<MCLogMech> target;
+    if (GetMechInfo(index, target) != 0 || target == nullptr)
+    {
+        LogCooperativeCampaignDiagnostic("MCLogMechList: apply profile missing target");
+        return false;
+    }
+
+    LogCooperativeCampaignDiagnostic(std::format(
+        "MCLogMechList: apply profile target stableId={} chassis={} ownerSlot={}", target->CooperativeMechID,
+        target->Chassis, target->CooperativeOwnerSlot));
+    MCLogMechList parsedList;
+    std::shared_ptr<MCLogMech> source = parsedList.AddMech(file, false, false, false);
+    if (source == nullptr ||
+        (!allowIdentityChange &&
+         (source->Chassis != target->Chassis || source->NameIndex != target->NameIndex ||
+          source->NameVariant != target->NameVariant || source->CooperativeOwnerSlot != target->CooperativeOwnerSlot)))
+    {
+        LogCooperativeCampaignDiagnostic(std::format("MCLogMechList: apply profile source rejected parsed={}",
+                                                      source != nullptr));
+        return false;
+    }
+
+    LogCooperativeCampaignDiagnostic(std::format(
+        "MCLogMechList: apply profile source accepted stableId={} inventory={} items={}", source->CooperativeMechID,
+        source->Inventory != nullptr, source->Inventory != nullptr ? source->Inventory->NumItems() : 0));
+    if (allowIdentityChange)
+    {
+        // A host profile is the authoritative shared-force entry for this roster index. A salvaged or newly assigned
+        // campaign mech may replace a different local result-packet entry, so update the campaign identity in place
+        // while retaining the target object's live widgets and references.
+        target->WeightClassName = std::move(source->WeightClassName);
+        target->ChassisClassName = std::move(source->ChassisClassName);
+        target->FileName = std::move(source->FileName);
+        target->NameIndex = source->NameIndex;
+        target->NameVariant = source->NameVariant;
+        target->CurTonnage = source->CurTonnage;
+        target->IconName = std::move(source->IconName);
+        target->Status = source->Status;
+        target->Chassis = source->Chassis;
+        target->DescIndex = source->DescIndex;
+        target->Description = std::move(source->Description);
+        target->ChassisBR = source->ChassisBR;
+        target->EngineTonnage = source->EngineTonnage;
+        target->EngineRating = source->EngineRating;
+        target->ArmorType = source->ArmorType;
+        target->ArmorTonnage = source->ArmorTonnage;
+        target->NumOther = source->NumOther;
+        target->NumWeapons = source->NumWeapons;
+        target->NumAmmo = source->NumAmmo;
+        target->MaxRunSpeed = source->MaxRunSpeed;
+        target->SortKey = source->SortKey;
+        target->Required = source->Required;
+        target->NotMineYet = source->NotMineYet;
+    }
+    target->MechName = std::move(source->MechName);
+    target->ExtraName1 = std::move(source->ExtraName1);
+    target->ExtraName2 = std::move(source->ExtraName2);
+    target->UsedTonnage = source->UsedTonnage;
+    target->FreeTonnage = source->FreeTonnage;
+    target->WeaponTonnage = source->WeaponTonnage;
+    target->SellValue = source->SellValue;
+    target->MaxRunSpeed = source->MaxRunSpeed;
+    target->Armor = source->Armor;
+    target->HasCase = source->HasCase;
+    target->Internals = source->Internals;
+    target->ItemSlots = source->ItemSlots;
+    target->HotSpotNumber = source->HotSpotNumber;
+    target->ArmorType = source->ArmorType;
+    target->ArmorTonnage = source->ArmorTonnage;
+    target->EngineTonnage = source->EngineTonnage;
+    target->EngineRating = source->EngineRating;
+    target->ResourcePoints = source->ResourcePoints;
+    target->BaseResourcePoints = source->BaseResourcePoints;
+    target->CooperativeOwnerSlot = source->CooperativeOwnerSlot;
+    if (allowIdentityChange)
+    {
+        if (source->CooperativeMechID != 0)
+        {
+            target->CooperativeMechID = source->CooperativeMechID;
+        }
+    }
+    LogCooperativeCampaignDiagnostic("MCLogMechList: apply profile replacing inventory");
+    target->Inventory = std::move(source->Inventory);
+    LogCooperativeCampaignDiagnostic("MCLogMechList: apply profile inventory replaced");
+    LogCooperativeCampaignDiagnostic("MCLogMechList: apply profile recalculating mech cost");
+    target->CalcMechCost(false);
+    LogCooperativeCampaignDiagnostic("MCLogMechList: apply profile recalculating battle rating");
+    target->CalcBR();
+    if (allowIdentityChange)
+    {
+        target->CalcPilotModifier();
+    }
+    LogCooperativeCampaignDiagnostic("MCLogMechList: apply profile complete");
+    return true;
 }
 
 auto MCLogMechList::ExtractMech(int32_t index) -> std::shared_ptr<MCLogMech>

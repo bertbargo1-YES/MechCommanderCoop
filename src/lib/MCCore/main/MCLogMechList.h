@@ -46,6 +46,10 @@ public:
     /// </summary>
     std::shared_ptr<MCLogMech> AddMech(MCFitIniFile& file, bool required, bool sorted, bool widgets);
 
+    /// <summary>Applies a cooperative profile to the mech at <paramref name="index"/>.</summary>
+    /// <param name="allowIdentityChange">Allow an authoritative host snapshot to replace the mech identity at this shared index.</param>
+    bool ApplyCooperativeProfile(int32_t index, MCFitIniFile& file, bool allowIdentityChange = false);
+
     /// <summary>Puts <paramref name="mech"/> in (by tonnage when <paramref name="sorted"/>, else first).</summary>
     void AddMech(std::shared_ptr<MCLogMech> mech, bool sorted);
 

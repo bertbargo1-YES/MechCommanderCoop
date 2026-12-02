@@ -4,6 +4,8 @@
 #include "iface/MCTacticalInterface.h"
 #include "lib/MCFatal.h"
 #include "lib/MCMsvcSort.h"
+#include "main/MCCoopDiagnostics.h"
+#include "main/MCMissionGlobals.h"
 #include "network/MCMultiPlayer.h"
 #include "object/MCMoverGroup.h"
 #include "object/MCMover.h"
@@ -197,12 +199,57 @@ auto SortMoverList(std::span<const std::shared_ptr<MCMover>> movers, MCVector3D 
     }
 }
 
+auto MCOrderGait(const MCTacticalOrder& order) -> std::string_view
+{
+    switch (order.Code)
+    {
+        case MCTacticalOrderCode::JumpToPoint:
+        case MCTacticalOrderCode::JumpToObject:
+            return "jump";
+        case MCTacticalOrderCode::MoveToPoint:
+        case MCTacticalOrderCode::MoveToObject:
+            return order.MoveParams.WayPath.Mode[0] != 0 ? "run" : "walk";
+        default:
+            return "-";
+    }
+}
+
+auto LogCooperativeOrder(std::string_view event, const MCTacticalOrder& order, std::span<const int32_t> parts,
+                         size_t groups) -> void
+{
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+
+    if (multiplayer == nullptr || !multiplayer->CooperativeCampaign || !multiplayer->InMission)
+    {
+        return;
+    }
+
+    std::string units;
+
+    for (const int32_t part : parts)
+    {
+        if (!units.empty())
+        {
+            units += ',';
+        }
+
+        units += std::to_string(part);
+    }
+
+    LogCooperativeCampaignDiagnostic(std::format(
+        "MCMP_ORDER;event={};t={:.1f};role={};code={};gait={};point=({:.0f},{:.0f});units={};groups={}", event,
+        ScenarioTime, multiplayer->IsHost ? "host" : "guest", static_cast<int32_t>(order.Code), MCOrderGait(order),
+        order.MoveParams.WayPath.Points[0], order.MoveParams.WayPath.Points[1], units, groups));
+}
+
 auto MCCommandParser::SendTacOrder(MCTacticalOrder order, bool sortMovers) -> bool
 {
     if (Subjects.empty() && GroupSubjects.empty())
     {
         return false;
     }
+
+    LogCooperativeOrder("given", order, Subjects, GroupSubjects.size());
 
     SoundSystem()->PlayInterfaceSample(0xf);
     MCOrderSink& sink = _Owner.Orders();

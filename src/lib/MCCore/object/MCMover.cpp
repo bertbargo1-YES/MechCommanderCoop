@@ -3,6 +3,7 @@
 #include "engine/MCByteFlag.h"
 #include "lib/MCFatal.h"
 #include "main/MCMissionGlobals.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCGameStrings.h"
 #include "mission/MCMission.h"
 #include "mission/MCScenario.h"
@@ -69,6 +70,116 @@ auto MCMover::SetAlignment(int32_t newAlignment) -> void
     {
         Pilot.lock()->Alignment = static_cast<int8_t>(newAlignment);
     }
+}
+
+auto MCMover::SetCommanderId(int32_t newCommanderId) -> void
+{
+    const int32_t previousCommanderId = CommanderId;
+    CommanderId = static_cast<int8_t>(newCommanderId);
+
+    if (previousCommanderId == newCommanderId || PartId < FirstPartId || MultiPlayer() == nullptr ||
+        !MultiPlayer()->CooperativeCampaign)
+    {
+        return;
+    }
+
+    const std::shared_ptr<MCMechWarrior> pilot = Pilot.lock();
+    std::string chassis = "n/a";
+    std::string variant = "n/a";
+    if (ObjectClass == MCObjectClass::BattleMech)
+    {
+        if (const auto mechType = std::dynamic_pointer_cast<MCBattleMechType>(ObjType); mechType != nullptr)
+        {
+            chassis = std::format("{}({})", mechType->Chassis, mechType->MechId);
+            variant = mechType->Name;
+        }
+    }
+
+    LogCooperativeCampaignDiagnostic(std::format(
+        "MCMP: tactical commander transfer scenarioPart={} tacticalRosterId={} ownerSlot={} oldCommander={} "
+        "newCommander={} source=runtime-commander-change chassis={} variant={} pilot={}",
+        IdNumber, PartId, newCommanderId < 3 ? std::format("{}", newCommanderId) : std::string("none"),
+        previousCommanderId, newCommanderId, chassis, variant,
+        pilot != nullptr ? pilot->Callsign : std::string("<none>")));
+}
+
+auto MCMover::NetChunkStepMoved(const MCVector3D& step) -> float
+{
+    const float moved = HasLastNetChunkStep ? MCFlatDistance(step.X - LastNetChunkStep.X, step.Y - LastNetChunkStep.Y)
+                                            : -1.0f;
+    LastNetChunkStep = step;
+    HasLastNetChunkStep = true;
+    return moved;
+}
+
+auto MCMover::NetBodyAngle() const -> float
+{
+    return static_cast<float>(std::atan2(static_cast<double>(Frame.I.Y), static_cast<double>(Frame.I.X)) *
+                              57.29577951308232);
+}
+
+auto MCMover::ReportNetWithdrawal() -> void
+{
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    const bool mechOrVehicle =
+        ObjectClass == MCObjectClass::BattleMech || ObjectClass == MCObjectClass::GroundVehicle;
+
+    if (multiplayer == nullptr || !MCHostReportsWithdrawal(multiplayer->CooperativeCampaign, multiplayer->IsHost,
+                                                           mechOrVehicle, NetWithdrawalReported))
+    {
+        return;
+    }
+
+    // A send that could not go (no mission running) is tried again at the next call.
+    NetWithdrawalReported = multiplayer->SendCampaignMoverWithdrawn(PartId) == 0;
+}
+
+auto MCMover::TakeHostWithdrawal() -> bool
+{
+    const std::shared_ptr<MCMechWarrior> pilot = Pilot.lock();
+
+    if (pilot == nullptr || ObjType == nullptr ||
+        !MCGuestTakesHostWithdrawal(Withdrawing, static_cast<int32_t>(pilot->Status)))
+    {
+        return false;
+    }
+
+    Withdrawing = true;
+    ExitReached = true;
+    ObjType->HandleDestruction(*this, 0);
+    // A vehicle's withdrawal alarm is queued and taken by its control's next update, which a copy that is shut down,
+    // disabled or destroyed never runs: the pilot is withdrawn now, as the alarm would make it.
+    pilot->Status = 2;
+    return true;
+}
+
+auto MCMover::LogNetWarp(float distance, const MCVector3D& to, float hostStepMoved) -> void
+{
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+
+    if (multiplayer == nullptr || !multiplayer->CooperativeCampaign)
+    {
+        return;
+    }
+
+    ++WarpsSinceLog;
+
+    if (!MCNetWarpLogDue(ScenarioTime, LastWarpLogTime))
+    {
+        return;
+    }
+
+    const std::shared_ptr<MCMechWarrior> pilot = Pilot.lock();
+    const MCMovePath* path = pilot != nullptr ? &pilot->GetMovePath() : nullptr;
+    LogCooperativeCampaignDiagnostic(std::format(
+        "MCMP_WARP;t={:.1f};part={};class={};commander={};alignment={};control={};dist={:.0f};from=({:.0f},{:.0f});"
+        "to=({:.0f},{:.0f});hostStepMoved={:.0f};chunkSteps={};run={};pathStep={};pathSteps={};warps={}",
+        ScenarioTime, PartId, static_cast<int32_t>(ObjectClass), GetCommanderId(), GetAlignment(),
+        Control != nullptr ? Control->GetControlClass() : 0, distance, Position.X, Position.Y, to.X, to.Y,
+        hostStepMoved, MoveChunk.NumSteps, MoveChunk.Run, path != nullptr ? path->CurStep : -1,
+        path != nullptr ? path->NumSteps : -1, WarpsSinceLog));
+    LastWarpLogTime = ScenarioTime;
+    WarpsSinceLog = 0;
 }
 
 auto MCMover::RelViewFacingTo(MCVector3D goal) -> float
@@ -190,6 +301,17 @@ auto MCMover::SetPosition(MCVector3D& newPosition) -> void
 
     if (!onMap && Withdrawing != 0)
     {
+        if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+            multiplayer != nullptr && multiplayer->CooperativeCampaign)
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCMP_IDMAP;event=vehicle_withdrawal;reason=off_map;mission={};part={};commander={};time={:.1f};"
+                "role={}",
+                Scenario() != nullptr ? Scenario()->ScenarioScript : "<none>", PartId, GetCommanderId(), ActualTime,
+                multiplayer->IsHost ? "host" : "guest"));
+        }
+
+        ExitReached = true;
         ObjType->HandleDestruction(*this, 0);
     }
 
@@ -968,12 +1090,44 @@ auto MCMover::AddWeaponFireChunks(int32_t which, std::span<const uint32_t> packe
     return NumWeaponFireChunks[which];
 }
 
+auto MCMover::AddCampaignWeaponFireChunks(int32_t which, std::span<const uint64_t> packedChunks) -> int32_t
+{
+    if (NumWeaponFireChunks[which] + std::ssize(packedChunks) > MaxWeaponFireChunks - 1)
+    {
+        packedChunks = packedChunks.first(
+            static_cast<size_t>(std::max(MaxWeaponFireChunks - 1 - NumWeaponFireChunks[which], 0)));
+    }
+    for (const uint64_t packed : packedChunks)
+    {
+        WeaponFireChunks[which][NumWeaponFireChunks[which]++] = packed;
+        MCWeaponFireChunk chunk;
+        chunk.Init();
+        chunk.Data = packed;
+        chunk.Unpack(*this);
+    }
+    return NumWeaponFireChunks[which];
+}
+
 auto MCMover::GrabWeaponFireChunks(int32_t which, std::span<uint32_t> packedChunks) -> int32_t
 {
     // The count drops by those taken, but the ones left are the first ones again (as the original left them).
     const int32_t numChunks = NumWeaponFireChunks[which];
     const int32_t numGrabbed = std::min(static_cast<int32_t>(packedChunks.size()), numChunks);
+    for (int32_t i = 0; i < numGrabbed; ++i)
+    {
+        packedChunks[static_cast<size_t>(i)] = static_cast<uint32_t>(WeaponFireChunks[which][static_cast<size_t>(i)]);
+    }
+    NumWeaponFireChunks[which] = numChunks - numGrabbed;
+    return numGrabbed;
+}
+
+auto MCMover::GrabCampaignWeaponFireChunks(int32_t which, std::span<uint64_t> packedChunks) -> int32_t
+{
+    const int32_t numChunks = NumWeaponFireChunks[which];
+    const int32_t numGrabbed = std::min(static_cast<int32_t>(packedChunks.size()), numChunks);
     std::copy_n(WeaponFireChunks[which].begin(), numGrabbed, packedChunks.begin());
+    std::move(WeaponFireChunks[which].begin() + numGrabbed, WeaponFireChunks[which].begin() + numChunks,
+              WeaponFireChunks[which].begin());
     NumWeaponFireChunks[which] = numChunks - numGrabbed;
     return numGrabbed;
 }
@@ -1205,7 +1359,17 @@ auto MCMover::IsRevealed() -> int
 {
     // The home side's visibility bits (the names are the original's, swapped).
     MCByteFlag& bits = Terrain()->HomeVisibleBits();
-    return TileVisible(bits, *ObjPosition.lock());
+    const std::shared_ptr<MCObjectPosition> position = ObjPosition.lock();
+
+    // Port fix: a mover that does not exist yet (an authored part with Exists 0, such as MCX0301's dormant Clan Elite
+    // mechs, which still have an icon on the mech bar) has no position, and the original read through it: centring the
+    // camera on its icon crashed the host (run M).
+    if (position == nullptr)
+    {
+        return 0;
+    }
+
+    return TileVisible(bits, *position);
 }
 
 auto MCMover::GetDamageClass(int32_t& damageClass, int& shutDown) -> void
@@ -1283,6 +1447,8 @@ auto MCMover::Disable(uint32_t cause) -> void
         return;
     }
 
+    const int32_t previousStatus = Status;
+
     if (Pilot.lock() != nullptr)
     {
         Pilot.lock()->HandleAlarm(MCPilotAlarmType::VehicleIncapacitated, cause);
@@ -1298,12 +1464,51 @@ auto MCMover::Disable(uint32_t cause) -> void
     else
     {
         // An enemy mech is salvage, unless the roll (or the cause) blows it apart.
-        if (MultiPlayer() == nullptr && ObjectClass == MCObjectClass::BattleMech)
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        const bool singlePlayerCampaign = multiplayer == nullptr;
+        const bool cooperativeHost = multiplayer != nullptr && multiplayer->CooperativeCampaign && multiplayer->IsHost;
+        if ((singlePlayerCampaign || cooperativeHost) && ObjectClass == MCObjectClass::BattleMech)
         {
             if (SalvageRoll == -999)
             {
                 SalvageRoll = RollDice(MechSalvageChance);
             }
+
+            auto addCampaignSalvage = [&]
+            {
+                // Co-op (user decision 2026-11-15): salvage comes without a working sensor. The sensor was listed on
+                // a guest and not on the host whenever the host's copy lost it after the salvage state had gone out
+                // (test session, MIS0102). Destroyed here, before the list is built and the state is sent, it is
+                // off both lists and the salvaged mech arrives with it destroyed.
+                if (cooperativeHost)
+                {
+                    static_cast<MCBattleMech&>(*this).DestroySensorAsSalvage();
+                }
+
+                const int addResult = TacticalMap()->AddSalvage(SharedAs<MCGameObject>());
+                if (cooperativeHost)
+                {
+                    const int sendResult = addResult != 0
+                                               ? multiplayer->SendCampaignMechSalvage(
+                                                     static_cast<const MCBattleMech&>(*this))
+                                               : -1;
+                    LogCooperativeCampaignDiagnostic(std::format(
+                        "MCMover: enemy salvage candidate part={} cause={} roll={} addResult={} sendResult={}",
+                        PartId, cause, SalvageRoll, addResult, sendResult));
+                }
+            };
+
+            auto synchronizeDestroyedMech = [&]
+            {
+                if (cooperativeHost)
+                {
+                    const int sendResult = multiplayer->SendCampaignMechSalvage(
+                        static_cast<const MCBattleMech&>(*this));
+                    LogCooperativeCampaignDiagnostic(std::format(
+                        "MCMover: sent destroyed enemy mech state part={} cause={} sendResult={}", PartId, cause,
+                        sendResult));
+                }
+            };
 
             if (cause == 3 || cause == 2)
             {
@@ -1315,10 +1520,11 @@ auto MCMover::Disable(uint32_t cause) -> void
                     }
 
                     Status = 2;
+                    synchronizeDestroyedMech();
                 }
                 else
                 {
-                    TacticalMap()->AddSalvage(SharedAs<MCGameObject>());
+                    addCampaignSalvage();
                 }
             }
             else if (CantBlowSalvage == 0 && SalvageRoll == 0)
@@ -1329,7 +1535,19 @@ auto MCMover::Disable(uint32_t cause) -> void
                 }
 
                 Status = 2;
-                TacticalMap()->RemoveSalvage(*this, 1);
+                const int removeResult = TacticalMap()->RemoveSalvage(*this, 1);
+                if (cooperativeHost)
+                {
+                    synchronizeDestroyedMech();
+                    LogCooperativeCampaignDiagnostic(std::format(
+                        "MCMover: removed destroyed salvage part={} cause={} removeResult={}", PartId, cause,
+                        removeResult));
+                }
+            }
+            else if (cause != 0)
+            {
+                // Engine or pilot failures that leave the centre torso intact use the same salvage roll.
+                addCampaignSalvage();
             }
         }
 
@@ -1339,6 +1557,17 @@ auto MCMover::Disable(uint32_t cause) -> void
     if (SensorSystem.lock() != nullptr)
     {
         SensorSystem.lock()->Disable();
+    }
+
+    if (const auto multiplayer = MultiPlayer(); multiplayer != nullptr && multiplayer->CooperativeCampaign)
+    {
+        const auto pilot = GetPilot();
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP mover-disabled side={} index={} part={} class={} name={} pilot={} cause={} previousStatus={} "
+            "status={} disabled={} destroyed={} salvageRoll={}",
+            multiplayer->IsHost ? "host" : "guest", NetRosterIndex, PartId, static_cast<int32_t>(ObjectClass),
+            DebugStatus, pilot != nullptr ? pilot->Name : std::string("<none>"), cause, previousStatus, Status,
+            static_cast<bool>(IsDisabled()), static_cast<bool>(IsDestroyed()), SalvageRoll));
     }
 }
 

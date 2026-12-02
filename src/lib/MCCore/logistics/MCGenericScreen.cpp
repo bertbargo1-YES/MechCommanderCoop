@@ -253,6 +253,61 @@ auto MCGenericScreen::InitBackground(MCFitIniFile& file, const ElementHeader& he
     Elements[0] = weak_from_this();
 }
 
+auto MCGenericScreen::GreyButtonsWithoutGreyArt() -> void
+{
+    MCGreyLook look;
+    std::vector<std::pair<int32_t, std::shared_ptr<MCLogButton>>> lit;
+
+    for (int32_t index = 1; index < NumElements(); ++index)
+    {
+        const auto button = std::dynamic_pointer_cast<MCLogButton>(Elements[static_cast<size_t>(index)].lock());
+
+        // Plain push buttons only: a toggle's pictures are its states, not a lit and a greyed look.
+        if (button == nullptr || typeid(*button) != typeid(MCLogButton) || button->UpPicture == nullptr ||
+            button->GrayPicture == nullptr)
+        {
+            continue;
+        }
+
+        const std::span<const uint8_t> up = button->UpPicture->Pixels();
+        const std::span<const uint8_t> grey = button->GrayPicture->Pixels();
+
+        if (up.empty() || up.size() != grey.size())
+        {
+            continue;
+        }
+
+        if (std::ranges::equal(up, grey))
+        {
+            lit.emplace_back(index, button);
+        }
+        else
+        {
+            look.Learn(up, grey);
+        }
+    }
+
+    if (!look.Learned())
+    {
+        return;
+    }
+
+    for (const auto& [index, button] : lit)
+    {
+        auto picture = std::make_shared<MCLogPort>();
+
+        if (picture->Init(button->UpPicture->Width(), button->UpPicture->Height()) != 0 ||
+            picture->Pixels().size() != button->UpPicture->Pixels().size())
+        {
+            continue;
+        }
+
+        look.Apply(button->UpPicture->Pixels(), picture->Pixels());
+        button->GrayPicture = std::move(picture);
+        SDL_Log("MCLogistics: button element %d had a grey picture the same as its lit one; made a grey one", index);
+    }
+}
+
 auto MCGenericScreen::Init(MCFitIniFile& screenFile) -> int32_t
 {
     ReadElementCount(screenFile);
@@ -308,6 +363,7 @@ auto MCGenericScreen::Init(MCFitIniFile& screenFile) -> int32_t
         }
     }
 
+    GreyButtonsWithoutGreyArt();
     ScreenWindow()->AddChild(weak_from_this());
     ShowGuiWindow(false);
     return 0;
@@ -411,6 +467,73 @@ auto MCGenericScreen::ShowGuiWindow(bool show) -> void
             Element<MCLogButton>(4)->Disabled = true;
             Element<MCLogButton>(5)->Disabled = true;
             Element<MCLogButton>(6)->Disabled = !filesExist(std::format("{}opening.smk", CDmoviePath));
+        }
+
+        if (MCLogistics::HostsCooperativeSession())
+        {
+            // The menu over a co-op session: save, load, options and return work on the session's campaign, and New
+            // Campaign starts a fresh one for the whole party after asking; leaving for the multiplayer menu or the
+            // other game modes would end the session, and quitting asks first.
+            for (int32_t index = 1; index < NumElements(); ++index)
+            {
+                const auto button = std::dynamic_pointer_cast<MCLogButton>(Elements[static_cast<size_t>(index)].lock());
+
+                if (button == nullptr)
+                {
+                    continue;
+                }
+
+                MCGuiCallback& callback = button->Callback();
+
+                if (callback.Runs(NewCampaign))
+                {
+                    callback.SetExec(CheckNewCooperativeCampaign);
+                }
+                else if (callback.Runs(NewMcxCampaign))
+                {
+                    callback.SetExec(CheckNewCooperativeMcxCampaign);
+                }
+                else if (callback.Runs(ConnectScreen) || callback.Runs(ReplayCinema) || callback.Runs(SoloLoadScreen))
+                {
+                    button->Disabled = true;
+                }
+                else if (callback.Runs(GameOverMan))
+                {
+                    callback.SetExec(CheckExit);
+                }
+            }
+        }
+        else if (MCLogistics::InCooperativeSession())
+        {
+            // A guest's menu over the session (user request): the preferences (with the controls; the difficulty
+            // stays the host's), the return to the game and the quit, which asks first. Everything else is the host's
+            // or would end the session, and is greyed out.
+            for (int32_t index = 1; index < NumElements(); ++index)
+            {
+                const auto button = std::dynamic_pointer_cast<MCLogButton>(Elements[static_cast<size_t>(index)].lock());
+
+                if (button == nullptr)
+                {
+                    continue;
+                }
+
+                MCGuiCallback& callback = button->Callback();
+                const bool quits = callback.Runs(GameOverMan) || callback.Runs(CheckExit);
+
+                if (callback.Runs(GameOverMan))
+                {
+                    callback.SetExec(CheckExit);
+                }
+
+                if (!MCCoopGuestMenuButtonAllowed(callback.Runs(ShowPreferences), callback.Runs(ReturnToGame), quits))
+                {
+                    button->Disabled = true;
+                }
+                else if (quits)
+                {
+                    button->Disabled = false;
+                }
+            }
         }
     }
     else if (this == GlobalLog()->SaveScreen.get() || this == GlobalLog()->LoadScreen.get())

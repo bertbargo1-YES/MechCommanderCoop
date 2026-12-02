@@ -66,6 +66,12 @@ public:
     /// </summary>
     void RunTimers();
 
+    /// <summary>
+    /// Moves the real-time timers that were running when a pause began (<paramref name="pauseStartMs"/>) on by the
+    /// time spent paused, so they resume with the time they had left. Timers made during the pause are left alone.
+    /// </summary>
+    void ShiftRealTimeTimers(uint32_t pauseStartMs, uint32_t pausedMs);
+
     /// <summary>The frame callback that runs the timers.</summary>
     std::shared_ptr<MCGuiCallback> RunTimersCallback = std::make_shared<MCGuiCallback>();
 

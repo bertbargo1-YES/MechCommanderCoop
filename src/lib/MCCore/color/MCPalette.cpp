@@ -35,7 +35,8 @@ namespace
 }
 
 MCPalette::MCPalette(std::span<const uint8_t> palFile, std::vector<uint8_t> fadeTables, int32_t numBitmapHazeLevels)
-    : FadePalettes(std::move(fadeTables)), NumBitmapHazeLevels(numBitmapHazeLevels)
+    : FadePalettes(MCPortPaintSchemes::WithPortSchemes(std::move(fadeTables), numBitmapHazeLevels)),
+      NumBitmapHazeLevels(numBitmapHazeLevels)
 {
     // The .pal header's colour count; the colours fill the palette from entry 0 whatever its first colour says.
     uint16_t numColors = 0;

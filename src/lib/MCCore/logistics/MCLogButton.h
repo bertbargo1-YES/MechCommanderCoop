@@ -4,6 +4,70 @@
 #include "logistics/MCLogObject.h"
 
 /// <summary>
+/// Port: how a screen greys its buttons, learned from the buttons that have a grey picture unlike their lit one: for
+/// each palette index of a lit picture, the index the grey picture holds most often at the same pixel. It makes a grey
+/// picture for a button whose own is not grey: the retail main menu's EXPANSION CAMPAIGN button names a "grey"
+/// picture (mm_xbn00.tga) that is its lit picture pixel for pixel, as the game never disabled it, so a co-op guest saw
+/// the button lit although it did nothing (session of 2026-11-15/16 on package 0.2.1.421).
+/// </summary>
+class MCGreyLook
+{
+public:
+    /// <summary>Counts a button's lit and grey pictures (palette indices, pixel for pixel). Pictures of different
+    /// sizes, or the same picture twice, teach nothing.</summary>
+    void Learn(std::span<const uint8_t> lit, std::span<const uint8_t> grey)
+    {
+        if (lit.size() != grey.size() || lit.empty() || std::ranges::equal(lit, grey))
+        {
+            return;
+        }
+
+        _Votes.resize(size_t{256} * 256);
+
+        for (size_t i = 0; i < lit.size(); ++i)
+        {
+            ++_Votes[size_t{lit[i]} * 256 + grey[i]];
+        }
+    }
+
+    /// <summary>Whether any pair of pictures has been counted.</summary>
+    bool Learned() const { return !_Votes.empty(); }
+
+    /// <summary>The grey index of lit index <paramref name="index"/>: itself when no picture showed it.</summary>
+    uint8_t Of(uint8_t index) const
+    {
+        if (_Votes.empty())
+        {
+            return index;
+        }
+
+        const auto row = std::span(_Votes).subspan(size_t{index} * 256, 256);
+        const auto most = std::ranges::max_element(row);
+        return *most == 0 ? index : static_cast<uint8_t>(most - row.begin());
+    }
+
+    /// <summary>Writes the grey look of <paramref name="lit"/> into <paramref name="grey"/> (as many pixels as both hold).</summary>
+    void Apply(std::span<const uint8_t> lit, std::span<uint8_t> grey) const
+    {
+        std::array<uint8_t, 256> map{};
+
+        for (size_t index = 0; index < map.size(); ++index)
+        {
+            map[index] = Of(static_cast<uint8_t>(index));
+        }
+
+        for (size_t i = 0; i < std::min(lit.size(), grey.size()); ++i)
+        {
+            grey[i] = map[lit[i]];
+        }
+    }
+
+private:
+    /// <summary>Lit index * 256 + grey index: how many pixels showed the pair (empty until something is learned).</summary>
+    std::vector<uint32_t> _Votes;
+};
+
+/// <summary>
 /// A logistics-screen push button: up/over/down/gray pictures, a press sound, an enter (hover) sound and a callback
 /// run when it is clicked.
 /// </summary>

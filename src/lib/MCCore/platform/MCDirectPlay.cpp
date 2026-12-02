@@ -1555,7 +1555,8 @@ uint32_t MCDirectPlay::EnumSessions(const DPSESSIONDESC2& desc, uint32_t, const 
 
             if (impl.QueriedIp.has_value())
             {
-                MCSocket::SendTo(impl.Udp, {*impl.QueriedIp, impl.Port}, query.Bytes);
+                const MCSocket::Address target{*impl.QueriedIp, impl.Port};
+                MCSocket::SendTo(impl.Udp, target, query.Bytes);
             }
         }
         else

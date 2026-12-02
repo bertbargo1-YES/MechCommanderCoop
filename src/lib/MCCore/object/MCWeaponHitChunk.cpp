@@ -87,6 +87,16 @@ auto MCWeaponHitChunk::Build(MCGameObject& target, MCWeaponShotInfo& shotInfo, i
                 BuildTrainTarget(static_cast<MCBigGameObject&>(target), shotDamage, shotInfo.EntryAngle);
                 return;
             }
+            case MCObjectClass::TerrainObject:
+            {
+                // Port: the original has no case for it and sends the empty chunk (MCPlainTerrainHitNamesItsObject).
+                if (MCPlainTerrainHitNamesItsObject(MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign))
+                {
+                    BuildTerrainTarget(static_cast<MCBigGameObject&>(target), shotDamage);
+                }
+
+                return;
+            }
             default:
                 return;
         }
@@ -107,6 +117,16 @@ auto MCWeaponHitChunk::Pack() -> void
     // From the low bit: target type (2), damage in quarter points (10), then the target.
     const uint32_t type = static_cast<uint32_t>(static_cast<int32_t>(TargetType));
     Data = 0;
+
+    if (type == 0 && MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+    {
+        const uint32_t quarters = static_cast<uint32_t>(static_cast<int32_t>(static_cast<double>(Damage) * 4.0));
+        Data = (static_cast<uint32_t>(Refit != 0) << 28) | (static_cast<uint32_t>(EntryAngle & 3) << 26) |
+               (static_cast<uint32_t>(HitLocation + 2) << 22) | (static_cast<uint32_t>(Cause + 7) << 19) |
+               (static_cast<uint32_t>(TargetId & MCMPCampaignMoverRoster::IndexMask) << 12) |
+               (quarters << 2) | type;
+        return;
+    }
 
     if (type == 0)
     {
@@ -151,14 +171,15 @@ auto MCWeaponHitChunk::Unpack() -> void
 
     if (TargetType == 0)
     {
-        TargetId = static_cast<int32_t>(rest & 0x1f);
+        const bool campaign = MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign;
+        TargetId = static_cast<int32_t>((packed >> 12) & (campaign ? MCMPCampaignMoverRoster::IndexMask : 0x1f));
         Assert(TargetId < MultiPlayer()->NumMovers, TargetId, " WeaponHitChunk.unpack: bad targetId ");
-        Cause = static_cast<int8_t>(((packed >> 17) & 7) - 7);
+        Cause = static_cast<int8_t>(((packed >> (campaign ? 19 : 17)) & 7) - 7);
         Assert(Cause >= -7 && Cause <= 0, Cause, " WeaponHitChunk.unpack: bad cause ");
-        HitLocation = static_cast<int8_t>(((packed >> 20) & 0xf) - 2);
+        HitLocation = static_cast<int8_t>(((packed >> (campaign ? 22 : 20)) & 0xf) - 2);
         Assert(HitLocation >= -1 && HitLocation <= 11, HitLocation, " WeaponHitChunk.unpack: bad hitLocation ");
-        EntryAngle = static_cast<int8_t>(high & 3);
-        Refit = static_cast<int32_t>((packed >> 26) & 1);
+        EntryAngle = static_cast<int8_t>((packed >> (campaign ? 26 : 24)) & 3);
+        Refit = static_cast<int32_t>((packed >> (campaign ? 28 : 26)) & 1);
         return;
     }
 

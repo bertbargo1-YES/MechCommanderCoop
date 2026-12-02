@@ -9,6 +9,7 @@
 #include "lib/MCFile.h"
 #include "lib/MCFrameOfRef.h"
 #include "lib/MCVector2D.h"
+#include "main/MCCoopDiagnostics.h"
 #include "mission/MCScenario.h"
 #include "network/MCMultiPlayer.h"
 #include "object/MCArtillery.h"
@@ -164,7 +165,34 @@ auto ExecHbSetObjectiveStatus(MCAblRuntime& abl) -> MCAblTypeId
     abl.Pop();
     abl.GetCodeToken();
     abl.ExecExpression();
-    abl.Top().Integer = Scenario()->Objectives.SetStatus(objectiveNumber, static_cast<uint32_t>(abl.Top().Integer));
+    const uint32_t status = static_cast<uint32_t>(abl.Top().Integer);
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    if (multiplayer != nullptr && multiplayer->CooperativeCampaign && !multiplayer->IsHost)
+    {
+        // ABL may run locally on guests, but only the host's objective state is authoritative. Applying the host's
+        // reliable update changes guest presentation without repeating script-side campaign effects.
+        abl.Top().Integer = Scenario()->Objectives.IsValid(objectiveNumber) ? 0 : MCObjectiveList::BadObjective;
+    }
+    else
+    {
+        const uint32_t previousStatus = Scenario()->Objectives.Status(objectiveNumber);
+        if (multiplayer != nullptr && multiplayer->CooperativeCampaign)
+        {
+            // Diagnostic: every script-side objective change on the host, with the brain that made it.
+            const std::shared_ptr<MCGameObject> brainObject = abl.Brain.Object();
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCMP_IDMAP;event=set_objective_status;mission={};objective={};previous={};status={};brain_object={}",
+                Scenario()->ScenarioScript, objectiveNumber, previousStatus, status,
+                brainObject != nullptr ? brainObject->PartId : -1));
+        }
+        abl.Top().Integer = Scenario()->Objectives.SetStatus(objectiveNumber, status);
+        if (abl.Top().Integer == 0 && multiplayer != nullptr && multiplayer->CooperativeCampaign &&
+            previousStatus != status && Scenario()->Objectives.IsValid(objectiveNumber) && status <= 2)
+        {
+            multiplayer->SendCampaignObjectiveStatus(static_cast<uint8_t>(objectiveNumber),
+                                                      static_cast<uint8_t>(status));
+        }
+    }
     abl.GetCodeToken();
     return MCAblTypeId::Integer;
 }
@@ -208,10 +236,22 @@ auto ExecHbPlayDigitalMusic(MCAblRuntime& abl) -> MCAblTypeId
     abl.GetCodeToken();
     abl.GetCodeToken();
     abl.ExecExpression();
+    const int32_t musicId = abl.Top().Integer;
 
-    if (SoundSystem())
+    // Co-op: the host's scripts decide what plays. Its cue reaches the guests, whose own script run usually never
+    // gets to the same line (see MCMPCampaignScriptCueMessage); a guest that does get there plays it once.
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    const bool cooperative = multiplayer != nullptr && multiplayer->CooperativeCampaign;
+
+    if (cooperative)
     {
-        SoundSystem()->PlayAblDigitalMusic(abl.Top().Integer);
+        multiplayer->SendCampaignScriptCue(MCCampaignScriptCueKind::Music, musicId);
+    }
+
+    if (SoundSystem() &&
+        (!cooperative || multiplayer->AllowCampaignScriptSound(MCCampaignScriptCueKind::Music, musicId)))
+    {
+        SoundSystem()->PlayAblDigitalMusic(musicId);
     }
 
     abl.Top().Integer = 0;
@@ -312,7 +352,27 @@ auto ExecHbPlayBetty(MCAblRuntime& abl) -> MCAblTypeId
     abl.ExecExpression();
     uint32_t bettyId = static_cast<uint32_t>(abl.Top().Integer);
     abl.Pop();
-    abl.PushInteger(SoundSystem()->PlayBettySample(bettyId));
+
+    // Co-op: as for the music above, the host's line goes to the guests ("objective complete" and the like sit behind
+    // an objective test a guest's own script run never passes), and a guest plays a line once whoever asks for it.
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    const bool cooperative = multiplayer != nullptr && multiplayer->CooperativeCampaign;
+
+    if (cooperative)
+    {
+        multiplayer->SendCampaignScriptCue(MCCampaignScriptCueKind::Betty, static_cast<int32_t>(bettyId));
+    }
+
+    if (!cooperative ||
+        multiplayer->AllowCampaignScriptSound(MCCampaignScriptCueKind::Betty, static_cast<int32_t>(bettyId)))
+    {
+        abl.PushInteger(SoundSystem()->PlayBettySample(bettyId));
+    }
+    else
+    {
+        abl.PushInteger(0);
+    }
+
     abl.GetCodeToken();
     return MCAblTypeId::Integer;
 }
@@ -465,23 +525,40 @@ namespace
         if (commanderId > -1 && commanderId < NumCommanders() && strikeType > -1)
         {
             std::shared_ptr<MCCommander> commander = CommanderById(commanderId);
+            int32_t before = 0;
 
             switch (strikeType)
             {
                 case 0:
+                    before = commander->NumSmallStrikes;
                     commander->SetNumSmallStrikes(add ? commander->NumSmallStrikes + count : count);
                     break;
                 case 1:
+                    before = commander->NumLargeStrikes;
                     commander->SetNumLargeStrikes(add ? commander->NumLargeStrikes + count : count);
                     break;
                 case 2:
+                    before = commander->NumSensorStrikes;
                     commander->SetNumSensorStrikes(add ? commander->NumSensorStrikes + count : count);
                     break;
                 case 3:
+                    before = commander->NumCameraDrones;
                     commander->SetNumCameraDrones(add ? commander->NumCameraDrones + count : count);
                     break;
                 default:
                     break;
+            }
+
+            if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign && strikeType <= 3)
+            {
+                const int32_t after = strikeType == 0   ? commander->NumSmallStrikes
+                                      : strikeType == 1 ? commander->NumLargeStrikes
+                                      : strikeType == 2 ? commander->NumSensorStrikes
+                                                        : commander->NumCameraDrones;
+                LogCooperativeCampaignDiagnostic(std::format(
+                    "MCAbl: campaign support {} role={} commander={} type={} count={} before={} after={}",
+                    add ? "add" : "set", MultiPlayer()->IsHost ? "host" : "guest", commanderId, strikeType, count,
+                    before, after));
             }
         }
 

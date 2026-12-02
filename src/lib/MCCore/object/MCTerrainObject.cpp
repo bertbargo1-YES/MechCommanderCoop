@@ -5,6 +5,7 @@
 #include "camera/MCCamera.h"
 #include "lib/MCFatal.h"
 #include "main/MCMissionGlobals.h"
+#include "main/MCCoopDiagnostics.h"
 #include "network/MCMultiPlayer.h"
 #include "object/MCCollisionSystem.h"
 #include "object/MCObjectDrawing.h"
@@ -224,6 +225,17 @@ auto MCTerrainObject::Init(std::shared_ptr<MCObjectType> objType) -> int32_t
 
 auto MCTerrainObject::LightOnFire(float timeToBurn) -> void
 {
+    if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+    {
+        const auto fireReference = FireObject.RawReferenceForDiagnostics();
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP terrain-fire part={} class={} type={} explosion={} damage={:.2f} burning={} time={:.2f} "
+            "fireLink={:#x} firePtr={:#x} fireRep={:#x}",
+            PartId, static_cast<int32_t>(ObjectClass), ObjType != nullptr ? ObjType->ObjTypeNum : -1,
+            ObjType != nullptr ? ObjType->ExplosionObject : -1, GetDamage(), Burning, timeToBurn,
+            reinterpret_cast<std::uintptr_t>(&FireObject), fireReference[0], fireReference[1]));
+    }
+
     if (FireObject == nullptr && ObjType->ExplosionObject != -1)
     {
         if (std::shared_ptr<MCFire> fire = FireObject.Light(CreateObjectAs<MCFire>(ObjType->ExplosionObject));
@@ -245,6 +257,16 @@ auto MCTerrainObject::LightOnFire(float timeToBurn) -> void
 
 auto MCTerrainObject::HandleWeaponHit(MCWeaponShotInfo& shotInfo, int addMultiplayChunk) -> int32_t
 {
+    if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+    {
+        const auto fireReference = FireObject.RawReferenceForDiagnostics();
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP terrain-hit part={} class={} type={} damageBefore={:.2f} shotDamage={:.2f} burning={} "
+            "firePtr={:#x} fireRep={:#x}",
+            PartId, static_cast<int32_t>(ObjectClass), ObjType != nullptr ? ObjType->ObjTypeNum : -1, GetDamage(),
+            shotInfo.Damage, Burning, fireReference[0], fireReference[1]));
+    }
+
     if (addMultiplayChunk != 0)
     {
         MultiPlayer()->AddWeaponHitChunk(*this, shotInfo, 0);

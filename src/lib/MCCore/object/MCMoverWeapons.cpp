@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "object/MCMover.h"
+#include "ai/MCRefit.h"
 #include "lib/MCFatal.h"
 #include "main/MCMissionGlobals.h"
 #include "mission/MCMission.h"
@@ -10,9 +11,11 @@
 #include "object/MCMasterComponent.h"
 #include "object/MCMechWarrior.h"
 #include "object/MCMoverGameSystem.h"
+#include "object/MCObjectDrawing.h"
 #include "object/MCSortList.h"
 #include "object/MCTeam.h"
 #include "object/MCBattleMech.h"
+#include "object/MCGroundVehicle.h"
 #include "object/MCBattleMechType.h"
 #include "object/MCMechGameSystem.h"
 
@@ -520,6 +523,33 @@ auto MCMover::GetMaxFireRange() -> float
     return GetFireRange(-2);
 }
 
+auto MCMover::DrawWeaponRangeRings() -> void
+{
+    if (!ShowWeaponRanges || Selected == 0 || GetFireRange(-2) <= 0.0f)
+    {
+        return;
+    }
+
+    const std::shared_ptr<MCCommander> home = HomeCommander();
+
+    // Port fix: a co-op unit handed to another player keeps its owner's commander, so the commander alone hid the
+    // rings from the player it was given to; NetPlayerId >= 0 marks a unit this machine commands.
+    if (home == nullptr || (GetCommanderId() != home->GetId() && NetPlayerId < 0))
+    {
+        return;
+    }
+
+    // Short, medium and long: the ranges the S, M and L attack orders close to (gamesys.fit's WeaponRange, in meters).
+    // Green, blue and red, as the S, M and L attack commands' colours in the game.
+    const std::array<int32_t, 3> colors = {NearestPaletteColor(10, 63, 10), NearestPaletteColor(14, 28, 63),
+                                           NearestPaletteColor(63, 14, 14)};
+
+    for (size_t band = 0; band < colors.size(); band++)
+    {
+        DrawGroundCircle(Position, WeaponRange[band] * WorldUnitsPerMeter, colors[band]);
+    }
+}
+
 auto MCMover::IsWeaponIndex(int32_t itemIndex) -> int
 {
     return NumOther <= itemIndex && itemIndex < NumOther + NumWeapons ? 1 : 0;
@@ -578,20 +608,44 @@ auto MCMover::TallyAmmo(int32_t ammoMasterId) -> int32_t
 
 auto MCMover::NeedsRefit(int armorOnly) -> int
 {
-    // Only a mech without a refit vehicle on the way.
-    if (LockObject(RefitBuddy) != nullptr || ObjectClass != MCObjectClass::BattleMech)
+    // Only a mech or a company vehicle, without a refit vehicle on the way. Port change: a refit or ammo truck
+    // (RefitByTruck) also serves any other working ground vehicle, such as an ally's. Bit 0 is "ammunition only".
+    const bool ammoOnly = (armorOnly & 1) != 0;
+
+    // Port change: a refit or ammo truck (a refitter) is never repaired or resupplied, by another truck or by a bay. Its
+    // refit points are its turret armor, so a repair would fill them again and trucks could refit for ever.
+    if (ObjectClass == MCObjectClass::GroundVehicle && static_cast<MCGroundVehicle&>(*this).Refitter)
     {
         return 0;
     }
 
-    if (armorOnly == 0)
+    const bool companyVehicle =
+        ObjectClass == MCObjectClass::GroundVehicle && static_cast<MCGroundVehicle&>(*this).IsCompanyVehicle();
+    const bool truckServedVehicle =
+        (armorOnly & RefitByTruck) != 0 && ObjectClass == MCObjectClass::GroundVehicle && IsDestroyed() == 0;
+
+    if (LockObject(RefitBuddy) != nullptr ||
+        (ObjectClass != MCObjectClass::BattleMech && !companyVehicle && !truckServedVehicle))
+    {
+        return 0;
+    }
+
+    // Co-op fix: a destroyed company vehicle (its pilot's fate already decided) is gone for the mission; a refit
+    // truck or bay must not repair it. (A mech keeps the original rule.)
+    if (companyVehicle && IsDestroyed() != 0)
+    {
+        return 0;
+    }
+
+    if (!ammoOnly)
     {
         for (int32_t i = 0; i < NumArmorLocations(); i++)
         {
             if (i < NumBodyLocations())
             {
                 // A destroyed arm needs neither structure nor armor.
-                if ((i == MechLeftArm || i == MechRightArm) && BodyAt(i).DamageState == 2)
+                if (ObjectClass == MCObjectClass::BattleMech && (i == MechLeftArm || i == MechRightArm) &&
+                    BodyAt(i).DamageState == 2)
                 {
                     continue;
                 }
@@ -806,13 +860,13 @@ auto MCMover::CalcAttackChance(std::shared_ptr<MCGameObject> target, int32_t aim
 
     float gunnery = static_cast<float>(Pilot.lock()->Skills[SkillGunnery]);
 
-    if (MultiPlayer() == nullptr)
+    if (DifficultyScalesCombat())
     {
         if (GetAlignment() == HomeTeam()->Alignment)
         {
             gunnery = ApplyDifficultySkill(gunnery, 1);
         }
-        else if (MultiPlayer() == nullptr && GetAlignment() != HomeTeam()->Alignment)
+        else
         {
             gunnery = ApplyDifficultySkill(gunnery, 0);
         }

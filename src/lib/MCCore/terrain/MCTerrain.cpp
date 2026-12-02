@@ -7,9 +7,12 @@
 #include "iface/MCTacticalInterface.h"
 #include "lib/MCFatal.h"
 #include "lib/MCFitIniFile.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCGamePaths.h"
 #include "main/MCGameContext.h"
+#include "main/MCMissionGlobals.h"
 #include "mission/MCScenario.h"
+#include "network/MCMultiPlayer.h"
 #include "object/MCObjectBlockManager.h"
 #include "object/MCForces.h"
 #include "platform/MCDisplay.h"
@@ -409,8 +412,46 @@ auto MCTerrain::UpdateAllObjects() const -> void
     ObjectBlocks->UpdateAllObjects();
 }
 
+namespace
+{
+    /// <summary>
+    /// Sets a sight circle in <paramref name="bits"/>. Port diagnostic (co-op; user report of 2026-11-30: "the guest
+    /// could see ~1 tile further than the host"): in a co-op mission, a circle that uncovered ground the players' side
+    /// had not seen on this machine writes a line. Each machine keeps its own fog from its own copies of the units and
+    /// no message carries it, so the host's and a guest's lines for one unit (part, tile, radius) show where the two
+    /// differ. <paramref name="level"/> is the elevation level the radius was read for (-1: the radius was given).
+    /// </summary>
+    void SetSeenCircle(MCByteFlag& bits, std::string_view kind, int32_t lookerPart, const MCVector3D& looker,
+                       int32_t col, int32_t row, uint32_t radius, int32_t level)
+    {
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        const bool log = multiplayer != nullptr && multiplayer->CooperativeCampaign && multiplayer->InMission &&
+                         HomeTeam() != nullptr && &bits == &Terrain()->HomeVisibleBits();
+        const uint32_t before = log ? bits.CountSet() : 0;
+        bits.SetCircle(static_cast<uint32_t>(col), static_cast<uint32_t>(row), radius);
+
+        if (!log)
+        {
+            return;
+        }
+
+        const uint32_t seen = bits.CountSet();
+
+        if (seen == before)
+        {
+            return;
+        }
+
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP_FOG;event=stamp;t={:.1f};role={};kind={};part={};tile={},{};radius={};level={};x={:.0f};y={:.0f};"
+            "added={};seen={}",
+            ScenarioTime, multiplayer->IsHost ? "host" : "guest", kind, lookerPart, col, row, radius, level, looker.X,
+            looker.Y, seen - before, seen));
+    }
+}
+
 auto MCTerrain::MarkSeen(const MCVector3D& looker, const MCVector3D& /*lookVector*/, float angle, float /*range*/,
-                         uint8_t who) const -> void
+                         uint8_t who, int32_t lookerPart) const -> void
 {
     if (angle != 360.0f)
     {
@@ -436,12 +477,12 @@ auto MCTerrain::MarkSeen(const MCVector3D& looker, const MCVector3D& /*lookVecto
     const uint32_t level =
         std::max({(cellsA >> 7) & 0x3f, (cellsB >> 7) & 0x3f, (cellsC >> 7) & 0x3f, (cellsD >> 7) & 0x3f});
     MCByteFlag& visibleBits = who == 1 ? *ISVisibleBits : *ClanVisibleBits;
-    visibleBits.SetCircle(static_cast<uint32_t>(col), static_cast<uint32_t>(row),
-                          static_cast<uint32_t>(VisualRangeTable[level]));
+    SetSeenCircle(visibleBits, "sight", lookerPart, looker, col, row, static_cast<uint32_t>(VisualRangeTable[level]),
+                  static_cast<int32_t>(level));
 }
 
 auto MCTerrain::MarkRadiusSeen(const MCVector3D& looker, const MCVector3D& /*lookVector*/, float angle, float range,
-                               uint8_t who) const -> void
+                               uint8_t who, int32_t lookerPart) const -> void
 {
     if (angle != 360.0f)
     {
@@ -455,8 +496,8 @@ auto MCTerrain::MarkRadiusSeen(const MCVector3D& looker, const MCVector3D& /*loo
     const int32_t col = static_cast<int32_t>(std::floor(static_cast<float>(gridX)));
     const int32_t row = static_cast<int32_t>(std::floor(static_cast<float>(gridY)));
     MCByteFlag& visibleBits = who == 1 ? *ISVisibleBits : *ClanVisibleBits;
-    visibleBits.SetCircle(static_cast<uint32_t>(col), static_cast<uint32_t>(row),
-                          static_cast<uint32_t>(static_cast<int32_t>(radius)));
+    SetSeenCircle(visibleBits, "radius", lookerPart, looker, col, row,
+                  static_cast<uint32_t>(static_cast<int32_t>(radius)), -1);
 }
 
 auto MCTerrain::HomeVisibleBits() const -> MCByteFlag&

@@ -149,6 +149,9 @@ TEST_CASE("controls: the default keys are the original's")
     CHECK_EQ(key(MCKeyCommand::Unbound), MCKeyBindings::NoKey);
     CHECK_EQ(key(MCKeyCommand::Unused), 0u);
 
+    // The port's one addition: hold Q (no modifier) to show the selected movers' range rings.
+    CHECK_EQ(key(MCKeyCommand::ShowRanges), 0x10u);
+
     // Before PREFS or the CONTROLS screen changes them, the player's are the defaults.
     CHECK(MCKeyBindings::Player() == MCKeyBindings::Defaults());
 }

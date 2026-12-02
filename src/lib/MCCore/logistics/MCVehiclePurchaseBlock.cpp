@@ -10,8 +10,11 @@
 #include "logistics/MCStoreRow.h"
 #include "logistics/MCTicker.h"
 #include "logistics/MCUnitLimits.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCLogistics.h"
+#include "main/MCLogVehicle.h"
 #include "main/MCGameStrings.h"
+#include "network/MCMultiPlayer.h"
 #include "vfx/MCVfxFunctions.h"
 
 namespace
@@ -53,18 +56,64 @@ auto MCVehiclePurchaseBlock::OnBuyConfirmed(int32_t result, int32_t quantity) ->
     }
 
     MCPurVehicleData& data = *PurVehicle()->Data;
+    if (GlobalLog()->RequestCampaignPurchase(MCCampaignPurchaseKind::Vehicle, data.FileName, quantity))
+    {
+        return;
+    }
 
     for (int32_t count = quantity; count > 0; --count)
     {
-        GlobalLog()->VehicleList->AddVehicle(data.FileName.data(), false, true, true);
+        const std::shared_ptr<MCLogVehicle> vehicle =
+            GlobalLog()->VehicleList->AddVehicle(data.FileName.data(), false, true, true);
+        if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+        {
+            vehicle->CooperativeOwnerID = MultiPlayer()->HostID;
+            const std::vector<uint32_t> teammates =
+                MultiPlayer()->Match.TeamPlayerIds(true, MultiPlayer()->HostID);
+            const auto host = std::ranges::find(teammates, MultiPlayer()->HostID);
+            vehicle->CooperativeOwnerSlot =
+                host != teammates.end() ? static_cast<uint32_t>(host - teammates.begin()) : 0;
+        }
     }
 
     GlobalLog()->ReorderVehicles();
+    const bool coOpCampaign = MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign;
+    uint32_t firstUnitID = 0;
+    uint16_t unitIDCount = 0;
+    if (coOpCampaign && MultiPlayer()->IsHost)
+    {
+        // Allocate in the final shared reserve order, as mechs do, so every peer binds the IDs to the same vehicles.
+        for (const std::shared_ptr<MCLogVehicle>& added : GlobalLog()->VehicleList->Vehicles)
+        {
+            if (added->CooperativeMechID != 0)
+            {
+                continue;
+            }
+            const uint32_t assignedID = GlobalLog()->EnsureCooperativeMechId(*added);
+            if (unitIDCount == 0)
+            {
+                firstUnitID = assignedID;
+            }
+            if (assignedID != firstUnitID + unitIDCount)
+            {
+                LogCooperativeCampaignDiagnostic(std::format(
+                    "MCVehiclePurchaseBlock: noncontiguous host purchase IDs first={} current={} count={}", firstUnitID,
+                    assignedID, unitIDCount));
+            }
+            ++unitIDCount;
+        }
+    }
     MCPurchaseScreen::CreateVhclInvBlock();
     GlobalLog()->PurchaseScreen->SetUpVhclInv(true, true);
-    data.NumAvailable -= quantity;
+    // An unlimited type is not counted down.
+    if (!data.Unlimited())
+    {
+        data.NumAvailable -= quantity;
+    }
     DrawBackground(Row);
     ResourcePoints -= GlobalLog()->PurchaseDialog->UnitCost * quantity;
+    GlobalLog()->BroadcastCampaignPurchase(MCCampaignPurchaseKind::Vehicle, data.FileName, quantity, firstUnitID,
+                                           coOpCampaign ? unitIDCount : 0);
     CheckNumUnits();
 }
 
@@ -223,7 +272,18 @@ auto MCVehiclePurchaseBlock::DrawRow(MCLogPort& port, int32_t top) const -> void
     WriteText(*YellowDropFont, *work, 0x52, 0x2d, WeightClassText);
     WriteText(*YellowDropFont, *work, 0xa7, 0x24, ArmorText);
     WriteText(*YellowDropFont, *work, 0x52, 0x36, std::format("{} m/s", data.MaxMoveSpeed));
-    DrawInventoryList(*data.Inventory, *work);
+    int32_t listedLines = 0;
+    DrawInventoryList(*data.Inventory, *work, &listedLines);
+
+    // Co-op campaign: whether the type needs a campaign pilot, in the loadout column (it took a line of the
+    // description before, which pushed the description's last line off the card).
+    if (GlobalLog()->CampaignVehiclesNeedPilots())
+    {
+        DrawVehiclePilotLine(*work, 0x14a, (GreenFont->Height() + 1) * listedLines + 7,
+                             !MCLogVehicle::IsCrewExemptChassis(data.Chassis),
+                             MCLogVehicle::IsSupplyTruckChassis(data.Chassis));
+    }
+
     std::string stock;
 
     if (data.NumAvailable == 0)

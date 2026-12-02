@@ -41,6 +41,10 @@ public:
     /// </summary>
     std::shared_ptr<MCLogVehicle> AddVehicle(MCFitIniFile& file, bool required, bool sorted, bool widgets);
 
+    /// <summary>Applies a cooperative profile to the vehicle at <paramref name="index"/>.</summary>
+    /// <param name="allowIdentityChange">Allow an authoritative host snapshot to replace the vehicle identity at this shared index.</param>
+    bool ApplyCooperativeProfile(int32_t index, MCFitIniFile& file, bool allowIdentityChange = false);
+
     /// <summary>Deletes the vehicle at <paramref name="index"/>.</summary>
     /// <returns>0, or -1 past the end.</returns>
     int32_t RemoveVehicle(int32_t index);

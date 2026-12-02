@@ -83,6 +83,37 @@ int32_t PilotSortKey(int32_t rank, std::string_view callsign);
 /// <returns>The ranks gained.</returns>
 int32_t ApplySkillUps(float& rank, float& points, float maxSkill);
 
+/// <summary>
+/// Port (co-op): which of a scenario's pilots of one callsign takes the host's results for that callsign. A mission can
+/// list a pilot of the same name twice: the one the company deployed, in a unit, and an authored one in none. The
+/// results screen shows the one in a unit, so that one takes them; with none in a unit, the first.
+/// </summary>
+/// <param name="inUnit">For each pilot of the callsign, in the scenario's order, whether it is in a unit.</param>
+/// <returns>The index into <paramref name="inUnit"/>, or -1 when it is empty.</returns>
+constexpr int32_t MCCampaignResultsPilot(std::span<const bool> inUnit)
+{
+    for (size_t i = 0; i < inUnit.size(); i++)
+    {
+        if (inUnit[i])
+        {
+            return static_cast<int32_t>(i);
+        }
+    }
+
+    return inUnit.empty() ? -1 : 0;
+}
+
+/// <summary>
+/// Port (co-op): whether a pilot's unit with part id <paramref name="partId"/> is in the mission, for
+/// <see cref="MCCampaignResultsPilot"/>. A unit in play has a mover's part id (from 0x200, MCMover::FirstPartId); a
+/// mission's own stand-in for the player's force is kept as an empty placeholder with none (-1), yet its pilot, of a
+/// campaign pilot's callsign, sits in it.
+/// </summary>
+constexpr bool MCCampaignResultsUnitInMission(int32_t partId)
+{
+    return partId >= 0x200;
+}
+
 /// <summary>Sorts pilot lines by their key, ascending, as MCX.EXE's qsort did (equal keys included).</summary>
 void SortPilotResults(std::span<MCMissionPilotResult> pilots);
 
@@ -97,6 +128,9 @@ bool HomeSideLost(uint32_t scenarioResult, int32_t homeAlignment);
 /// scenario), sorts them and totals the objectives' points.
 /// </summary>
 MCMissionResults GatherSinglePlayerResults(const MCScenario& scenario, uint32_t scenarioResult);
+
+/// <summary>Campaign-style mission results for the whole home squad in a cooperative multiplayer campaign.</summary>
+MCMissionResults GatherCooperativeCampaignResults(const MCScenario& scenario, uint32_t scenarioResult);
 
 /// <summary>Multiplayer: counts the kills and losses, every pilot's line and every commander's score.</summary>
 MCMissionResults GatherMultiplayerResults(const MCScenario& scenario);

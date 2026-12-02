@@ -18,6 +18,13 @@ extern int32_t CurDeployTonnage;
 extern int32_t MaxDeployTonnage;
 
 /// <summary>
+/// The drop weight a cooperative campaign mission is held to: the authored limit, raised for a mission whose authored
+/// limit cannot give each of three players a unit (MIS0401 authors 15 tons and gets 50; MCX0302 authors 70 and gets 75).
+/// It never lowers a limit.
+/// </summary>
+int32_t CooperativeCampaignDropWeight(std::string_view missionName, int32_t authoredTons);
+
+/// <summary>
 /// The logistics briefing screen: the operation briefing (a Smacker movie, or the operation picture in
 /// multiplayer), the mission briefing text, and the deploy area where the player drags mechs and vehicles into the
 /// drop slots under the tonnage limit.
@@ -79,6 +86,13 @@ public:
     /// <summary>Shows the mission tab with its briefing text.</summary>
     void SetUpMission();
 
+    /// <summary>
+    /// Port: opens a cooperative campaign's briefing on the mission tab. The original opens a multiplayer briefing on
+    /// its chat (<see cref="SetUpOperation"/>); here the chat stays on its tab, which keeps blinking for a line nobody
+    /// has read yet.
+    /// </summary>
+    void SetUpCooperativeMission();
+
     /// <summary>Stops and frees the operation movie.</summary>
     void StopSmackerMovies();
 
@@ -125,6 +139,7 @@ public:
     bool PlayMovie = false;
     /// <summary>While set, the screen and tab buttons are ignored (multiplayer launch in progress).</summary>
     bool ButtonsLocked = false;
+    bool DeploymentEditsLocked() const;
     /// <summary>Set while the chat button blinks (timer 5; multiplayer).</summary>
     bool ChatBlinking = false;
     /// <summary>The chat button's blink phase.</summary>

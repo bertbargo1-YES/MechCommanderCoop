@@ -13,6 +13,9 @@
 #include "linkup/MCFidpNetworkProtocol.h"
 #include "linkup/MCLinkupMessages.h"
 
+#include <chrono>
+#include <vector>
+
 class MCDirectPlay;
 class MCFidpGroup;
 class MCFidpMessage;
@@ -176,6 +179,19 @@ public:
     int ReceiveThread();
     /// <summary>Resends every player's overdue unverified messages.</summary>
     void UpdateGuaranteedMessages();
+    /// <summary>
+    /// Port: waits until no other numbered player has more than <paramref name="maxUnverified"/> guaranteed messages
+    /// waiting for their verifies, so a sender of many messages in one call can stay under the 128 the layer holds for
+    /// a player (one more removes that player from the game, see <see cref="SendMessageToPlayerGuaranteed"/>). While
+    /// it waits it runs the receive pass and the resends: verifies are taken at once, every other message is only
+    /// queued for the next <see cref="ProcessMessages"/>, so no handler of the game runs.
+    /// </summary>
+    /// <param name="notWaitedFor">
+    /// Players not waited for. A player still over the limit when <paramref name="timeout"/> runs out is added, so a
+    /// peer that stopped answering holds a long send up once, not at every message.
+    /// </param>
+    /// <returns>Whether every player waited for came under the limit in time.</returns>
+    bool WaitForVerifyRoom(int maxUnverified, std::chrono::milliseconds timeout, std::vector<uint32_t>& notWaitedFor);
 
     // ---- sending ----
 

@@ -86,6 +86,10 @@ auto MCMPPlayerLights::SetPlayerStatus(uint32_t playerID, int32_t status) -> voi
 auto MCMPPlayerLights::Draw() -> void
 {
     MCPane& target = Lport()->Frame();
+    const auto multiplayer = MultiPlayer();
+    const bool showCampaignReadiness = multiplayer != nullptr && multiplayer->SessionManager != nullptr &&
+                                       multiplayer->CooperativeCampaign && multiplayer->InLogistics &&
+                                       !multiplayer->InMission && !multiplayer->PrepareScenarioReceived;
 
     for (int32_t light = 0; light < std::min(NumPlayers, MaxPlayers); light++)
     {
@@ -98,7 +102,15 @@ auto MCMPPlayerLights::Draw() -> void
         }
 
         lightPort->CopyTo(target, lightPort->Width() * light, 0, false);
-        const int32_t status = PlayerStatus[static_cast<size_t>(light)];
+        int32_t status = PlayerStatus[static_cast<size_t>(light)];
+        if (status != 0 && showCampaignReadiness)
+        {
+            const auto player = multiplayer->SessionManager->GetPlayer(PlayerIDs[static_cast<size_t>(light)]);
+            status = player != nullptr && player->HasPlayerNumber &&
+                             multiplayer->IsReadyForBattle(player->PlayerNumber)
+                         ? 2
+                         : 1;
+        }
 
         if (status == 1)
         {

@@ -2,8 +2,11 @@
 #include "MCTest.h"
 #include "fakes/MCMemoryFileSource.h"
 #include "fakes/MCScriptedRandom.h"
+#include "fixtures/MCRetailData.h"
+#include "lib/MCFile.h"
 #include "lib/MCFitIniFile.h"
 #include "main/MCGameContext.h"
+#include "main/MCGamePaths.h"
 #include "object/MCBattleMech.h"
 #include "object/MCBattleMechType.h"
 #include "object/MCMechGameSystem.h"
@@ -302,4 +305,191 @@ TEST_CASE("mech type: a short hot spot packet reads on into the blocks the type 
 
     // No outline: a gesture's jump heights are null.
     CHECK(type->GestureOutline(0).empty());
+}
+
+namespace
+{
+    /// <summary>Hot spot packets laid out as <c>HotSpotPackets</c> (three leading floats, then frames × hot spots
+    /// × (x, y, z)), every point at (frame, hot spot, <paramref name="height"/>).</summary>
+    std::vector<std::vector<float>> FlatHotSpotPackets(std::span<const uint32_t> frames, uint32_t hotSpots,
+                                                       float height)
+    {
+        std::vector<std::vector<float>> packets(frames.size());
+
+        for (size_t packet = 0; packet < frames.size(); packet++)
+        {
+            packets[packet].assign(3 + static_cast<size_t>(frames[packet]) * hotSpots * 3, 0.0f);
+
+            for (uint32_t hotSpot = 0; hotSpot < hotSpots; hotSpot++)
+            {
+                for (uint32_t frame = 0; frame < frames[packet]; frame++)
+                {
+                    float* at = &packets[packet][3 + (static_cast<size_t>(frames[packet]) * hotSpot + frame) * 3];
+                    at[0] = static_cast<float>(frame);
+                    at[1] = static_cast<float>(hotSpot);
+                    at[2] = height;
+                }
+            }
+        }
+
+        return packets;
+    }
+
+    /// <summary>The (x, y, z) of <paramref name="hotSpot"/> at <paramref name="frame"/> in a laid-out packet.</summary>
+    std::array<float, 3> HotSpotAt(const std::vector<float>& packet, uint32_t frames, uint32_t hotSpot, uint32_t frame)
+    {
+        const size_t index = 3 + (static_cast<size_t>(frames) * hotSpot + frame) * 3;
+        return {packet[index], packet[index + 1], packet[index + 2]};
+    }
+} // namespace
+
+TEST_CASE("mech type: the Thor's run and the Hollander's wild frame take repaired hot spots, nothing else does")
+{
+    // Nine packets; the walk packet (2) has 4 frames, the run packet (5) 2, packet 8 has 3.
+    const std::array<uint32_t, 9> frames = {1, 1, 4, 1, 1, 2, 1, 1, 3};
+    constexpr uint32_t HotSpots = 9;
+
+    {
+        MCTest::Scope scope("Thor: arms twice as high as walking are repaired, legs as high are not");
+        std::vector<std::vector<float>> packets = FlatHotSpotPackets(frames, HotSpots, 2.0f);
+
+        for (uint32_t hotSpot : {0u, 1u})
+        {
+            for (uint32_t frame = 0; frame < frames[5]; frame++)
+            {
+                packets[5][3 + (static_cast<size_t>(frames[5]) * hotSpot + frame) * 3 + 2] = 8.0f;
+            }
+        }
+
+        const std::vector<std::vector<float>> before = packets;
+        CHECK_EQ(MCBattleMechType::RepairHotSpots("TH", frames, HotSpots, packets), 4);
+
+        // Run frame f reads walk frame f * 4 / 2: the same point of the stride.
+        for (uint32_t hotSpot : {0u, 1u})
+        {
+            for (uint32_t frame = 0; frame < frames[5]; frame++)
+            {
+                CHECK(HotSpotAt(packets[5], frames[5], hotSpot, frame) ==
+                      HotSpotAt(packets[2], frames[2], hotSpot, frame * 2));
+            }
+        }
+
+        // Legs (7, 8) stand no higher than walking, torso (2) is not listed, the walk packet is the source.
+        CHECK(packets[5] != before[5]);
+        CHECK(HotSpotAt(packets[5], frames[5], 7, 1) == HotSpotAt(before[5], frames[5], 7, 1));
+        CHECK(HotSpotAt(packets[5], frames[5], 2, 1) == HotSpotAt(before[5], frames[5], 2, 1));
+        CHECK(packets[2] == before[2]);
+    }
+
+    {
+        MCTest::Scope scope("another appearance with the same values is left alone");
+        std::vector<std::vector<float>> packets = FlatHotSpotPackets(frames, HotSpots, 2.0f);
+        packets[5][3 + 2] = 8.0f;
+        const std::vector<std::vector<float>> before = packets;
+        CHECK_EQ(MCBattleMechType::RepairHotSpots("cm", frames, HotSpots, packets), 0);
+        CHECK(packets == before);
+    }
+
+    {
+        MCTest::Scope scope("Hollander: only a wild frame is replaced, by frame 0");
+        std::vector<std::vector<float>> packets = FlatHotSpotPackets(frames, HotSpots, 2.0f);
+        CHECK_EQ(MCBattleMechType::RepairHotSpots("hl", frames, HotSpots, packets), 0);
+        packets[8][3 + (static_cast<size_t>(frames[8]) * 2 + 1) * 3 + 2] = 1.55e10f;
+        CHECK_EQ(MCBattleMechType::RepairHotSpots("hl", frames, HotSpots, packets), 1);
+        CHECK(HotSpotAt(packets[8], frames[8], 2, 1) == HotSpotAt(packets[8], frames[8], 2, 0));
+    }
+
+    {
+        MCTest::Scope scope("packets shorter than the table are skipped");
+        std::vector<std::vector<float>> packets = FlatHotSpotPackets(std::span(frames).first(3), HotSpots, 2.0f);
+        CHECK_EQ(MCBattleMechType::RepairHotSpots("th", std::span(frames).first(3), HotSpots, packets), 0);
+    }
+}
+
+TEST_CASE_ISOLATED("game: a running Thor's arm and leg hot spots and the Hollander's wild frame are repaired")
+{
+    std::unique_ptr<MCMemoryFileSource> data = MCRetailData::Load(
+        {"data\\sprites\\th.hsp", "data\\sprites\\th.out", "data\\sprites\\th.inf", "data\\sprites\\th.jmp",
+         "data\\sprites\\hl.hsp", "data\\sprites\\hl.out", "data\\sprites\\hl.inf", "data\\sprites\\hl.jmp",
+         "data\\sprites\\cm.hsp", "data\\sprites\\cm.out", "data\\sprites\\cm.inf", "data\\sprites\\cm.jmp"});
+
+    if (data == nullptr)
+    {
+        return;
+    }
+
+    // Each appearance's "HotSpots" block as OBJECT2.PAK gives it (the weapon mounts do not matter here).
+    const std::array<std::pair<std::string_view, int>, 3> appearances = {{{"th", 9}, {"hl", 9}, {"cm", 3}}};
+
+    for (const auto& [name, weapons] : appearances)
+    {
+        std::string text = std::format("FITini\n[HotSpots]\nst HotSpotFileName = \"{}\"\nl FootprintType = 1\n", name);
+
+        for (int weapon = 0; weapon < weapons; weapon++)
+        {
+            text += std::format("ul Weapon{} = 1\n", weapon);
+        }
+
+        data->AddFile(std::format("test\\{}.fit", name), text + "FITend\n");
+    }
+
+    MCTestContextScope context;
+    context.Context().SetFiles(std::move(data));
+    ShapesPath = "data\\sprites\\";
+
+    const auto load = [](std::string_view name)
+    {
+        auto type = std::make_shared<MCBattleMechType>();
+        MCFitIniFile fit;
+        REQUIRE_EQ(fit.Open(std::format("test\\{}.fit", name)), 0);
+        REQUIRE_EQ(type->LoadHotSpots(fit), 0);
+        return type;
+    };
+
+    // The highest a hot spot stands (world units) over a packet's frames.
+    const auto highest = [](const MCBattleMechType& type, uint32_t packet, uint32_t hotSpot, bool repaired)
+    {
+        const std::span<const float> offsets = type.GestureHotSpots(packet, repaired);
+        const uint32_t frames = type.NumFramesPerHotSpot[packet];
+        float top = -1.0e30f;
+
+        for (uint32_t frame = 0; frame < frames; frame++)
+        {
+            top = std::max(top, offsets[(static_cast<size_t>(frames) * hotSpot + frame) * 3 + 2] * 20.0f);
+        }
+
+        return top;
+    };
+
+    {
+        MCTest::Scope scope("Thor");
+        const std::shared_ptr<MCBattleMechType> thor = load("th");
+        REQUIRE(!thor->RepairedHotSpotPackets.empty());
+
+        for (const uint32_t hotSpot : {0u, 1u, 7u, 8u})
+        {
+            MCTest::Scope point(std::format("hot spot {}", hotSpot));
+            // As shipped: 92 to 169 units up while running.
+            CHECK(highest(*thor, 5, hotSpot, false) > 150.0f);
+            // Repaired: no higher than walking.
+            CHECK(highest(*thor, 5, hotSpot, true) <= highest(*thor, 2, hotSpot, false));
+        }
+
+        // The torso's weapon and the other packets are as shipped.
+        CHECK_EQ(highest(*thor, 5, 2, true), highest(*thor, 5, 2, false));
+        CHECK_EQ(highest(*thor, 2, 0, true), highest(*thor, 2, 0, false));
+    }
+
+    {
+        MCTest::Scope scope("Hollander");
+        const std::shared_ptr<MCBattleMechType> hollander = load("hl");
+        REQUIRE(!hollander->RepairedHotSpotPackets.empty());
+        CHECK(highest(*hollander, 8, 2, false) > 1.0e10f);
+        CHECK(highest(*hollander, 8, 2, true) < 100.0f);
+    }
+
+    {
+        MCTest::Scope scope("Commando: nothing to repair");
+        CHECK(load("cm")->RepairedHotSpotPackets.empty());
+    }
 }

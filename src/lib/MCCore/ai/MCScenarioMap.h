@@ -2,6 +2,8 @@
 
 #include "ai/MCMoveGeometry.h"
 
+#include <unordered_map>
+
 class MCFile;
 class MCGameObject;
 class MCMover;
@@ -66,6 +68,92 @@ struct MCPreservedTile
     int32_t Row = 0;
     int32_t Col = 0;
     uint32_t Cells = 0;
+};
+
+/// <summary>
+/// The lance a mover's part id belongs to, as the key of <see cref="MCLanceMineKnowledge"/>: movers' part ids run from
+/// 0x200 in lances of twelve (commander x 32 + group); any other id is a lance of its own.
+/// </summary>
+constexpr int32_t MCMineLanceOfPart(int32_t partId)
+{
+    if (partId < 0x200)
+    {
+        return partId - 0x200;
+    }
+
+    return partId < 0x1000 ? (partId - 0x200) / 12 : partId;
+}
+
+/// <summary>
+/// Port (co-op): the mines each lance has found, for the enemy of a co-op campaign. The original keeps one count per
+/// side in the tiles' overlay, so that a unit which spawns later on the far side of the map already avoids the place
+/// where another was hit; the user asked that "only the hit unit's own lance avoids that spot" (2026-11-13).
+/// </summary>
+/// <remarks>Lives in the <see cref="MCScenarioMap"/>, so it starts empty with each mission. Host only: the mine checks
+/// that feed it do not run on a guest.</remarks>
+class MCLanceMineKnowledge
+{
+public:
+    /// <summary>A lance's count (1 to 3) per tile it knows of.</summary>
+    using TileCounts = std::unordered_map<uint32_t, uint8_t>;
+
+    /// <summary>
+    /// Notes that a mover of <paramref name="lance"/> set a mine off on tile (tileR, tileC) of a map of
+    /// <paramref name="height"/> x <paramref name="width"/> tiles: as the original does for the side, the tile and the
+    /// eight around it each count one more, up to 3.
+    /// </summary>
+    void NoteHit(int32_t lance, int32_t tileR, int32_t tileC, int32_t height, int32_t width)
+    {
+        TileCounts& tiles = _Lances[lance];
+
+        for (int32_t row = tileR - 1; row <= tileR + 1; row++)
+        {
+            for (int32_t col = tileC - 1; col <= tileC + 1; col++)
+            {
+                if (row < 0 || row >= height || col < 0 || col >= width)
+                {
+                    continue;
+                }
+
+                uint8_t& count = tiles[Key(row, col)];
+
+                if (count < 3)
+                {
+                    count++;
+                }
+            }
+        }
+    }
+
+    /// <summary>The tiles <paramref name="lance"/> knows of; null when it has hit no mine.</summary>
+    const TileCounts* Of(int32_t lance) const
+    {
+        const auto found = _Lances.find(lance);
+        return found != _Lances.end() ? &found->second : nullptr;
+    }
+
+    /// <summary>The count (0 to 3) of tile (tileR, tileC) in a lance's <paramref name="tiles"/> (null: none).</summary>
+    static uint32_t Known(const TileCounts* tiles, int32_t tileR, int32_t tileC)
+    {
+        if (tiles == nullptr)
+        {
+            return 0;
+        }
+
+        const auto found = tiles->find(Key(tileR, tileC));
+        return found != tiles->end() ? found->second : 0;
+    }
+
+    /// <summary>The count (0 to 3) <paramref name="lance"/> has of tile (tileR, tileC).</summary>
+    uint32_t Known(int32_t lance, int32_t tileR, int32_t tileC) const { return Known(Of(lance), tileR, tileC); }
+
+private:
+    static uint32_t Key(int32_t tileR, int32_t tileC)
+    {
+        return (static_cast<uint32_t>(tileR) << 16) | (static_cast<uint32_t>(tileC) & 0xffff);
+    }
+
+    std::unordered_map<int32_t, TileCounts> _Lances;
 };
 
 /// <summary>
@@ -176,4 +264,6 @@ public:
     bool PreserveMapTiles = false;
     /// <summary>Per tile, how many marked paths cross it (<see cref="MCMovePath::Mark"/>).</summary>
     std::vector<uint8_t> PathMap;
+    /// <summary>Port (co-op): the mines each lance has found (not in the map file).</summary>
+    MCLanceMineKnowledge LanceMines;
 };

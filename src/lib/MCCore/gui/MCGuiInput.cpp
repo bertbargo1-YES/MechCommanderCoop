@@ -10,6 +10,8 @@
 #include "gui/MCUpdateDisplay.h"
 #include "iface/MCTacticalInterface.h"
 #include "lib/MCVector2D.h"
+#include "main/MCCoopDiagnostics.h"
+#include "main/MCLogistics.h"
 #include "main/MCMissionGlobals.h"
 #include "main/MCGameStrings.h"
 #include "main/MCErrorReport.h"
@@ -18,10 +20,12 @@
 #include "mission/MCScenario.h"
 #include "logistics/MCConnectMenu.h"
 #include "network/MCMultiPlayer.h"
+#include "object/MCGameObject.h"
 #include "object/MCTeam.h"
 #include "sound/MCSoundSystem.h"
 #include "terrain/MCTacticalMap.h"
 #include "terrain/MCTerrain.h"
+#include "platform/MCFrameLog.h"
 #include "platform/MCInput.h"
 #include "platform/MCWin32Defs.h"
 
@@ -132,13 +136,29 @@ namespace
         {
             case VK_RETURN:
             {
-                if (Scenario() != nullptr && (GamePaused || GameAsked) && event.CtrlKey == 0 && event.AltKey == 0)
+                // Port: a multiplayer pause is the host's alone to end; Enter must not abandon the mission (in a co-op
+                // mission it opens the salvage page, not a chat line).
+                // Port: nor does a co-op guest's Enter end the mission; the quit prompt is the host's (see Escape below).
+                if (GameAsked && MultiPlayer() != nullptr && !MultiPlayer()->MayEndMissionFromQuitPrompt())
+                {
+                    GameAsked = false;
+                }
+
+                if (Scenario() != nullptr && ((GamePaused && MultiPlayer() == nullptr) || GameAsked) &&
+                    event.CtrlKey == 0 && event.AltKey == 0)
                 {
                     Mission()->EndScenarioRequested = -1;
 
                     if (GameAsked)
                     {
                         ScenarioResult = 3;
+
+                        // Port: a co-op host's abort ends the mission for the whole party (the guests are told; they
+                        // have no quit prompt of their own).
+                        if (MultiPlayer() != nullptr)
+                        {
+                            MultiPlayer()->SendQuitPromptEndScenario();
+                        }
                     }
 
                     GamePaused = false;
@@ -170,12 +190,29 @@ namespace
             }
             case VK_ESCAPE:
             {
+                // Port addition: with a co-op unit hand-over armed (Ctrl+Alt+F1-3), Escape puts it away and does
+                // nothing else.
+                if (TacticalInterface() != nullptr && TacticalInterface()->HandOverArmed >= 0)
+                {
+                    TacticalInterface()->HandOverArmed = -1;
+                    return false;
+                }
+
                 if (Scenario() != nullptr && EventsToMissionResultsScreen == 0 && Scenario()->StartingUp == 0 &&
                     Scenario()->StartUpTurns < Turn)
                 {
                     if (MultiPlayer() == nullptr)
                     {
                         GamePaused = !GamePaused;
+                    }
+                    else if (!MultiPlayer()->MayEndMissionFromQuitPrompt())
+                    {
+                        // Port: a co-op guest gets no quit prompt. Confirming it ended only that guest's copy of the
+                        // mission: the host played on, and the guest later returned to the wrong mission. A guest that
+                        // wants out closes the game, and the host takes over its units.
+                        GameAsked = false;
+                        LogCooperativeCampaignDiagnostic(
+                            "MCMP: Escape ignored on a co-op guest: only the host can end the mission");
                     }
                     else
                     {
@@ -268,6 +305,43 @@ namespace
                     Mission()->EndScenarioRequested = -1;
                     ScenarioResult = 5;
                     Scenario()->StartUpCountdown = 0;
+                }
+                break;
+            }
+            case VK_OEM_2:
+            {
+                // Co-op host only, and only with -coop-test-commands: "/" reveals the whole map and shows every enemy
+                // mover, so the host can follow units (a display cheat; pressing it again hides the enemies the
+                // sensors don't hold; the terrain stays revealed).
+                const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+
+                if (multiplayer != nullptr && multiplayer->HostTestCommandsEnabled() && Scenario() != nullptr &&
+                    Turn > 0 && EventsToMissionResultsScreen == 0)
+                {
+                    DisplayAllContacts = !DisplayAllContacts;
+
+                    if (DisplayAllContacts)
+                    {
+                        RevealAll();
+                    }
+
+                    SoundSystem()->PlayBettySample(0x1c);
+                    LogCooperativeCampaignDiagnostic(std::format(
+                        "MCMP_IDMAP;event=host_reveal_cheat;mission={};enabled={};time={:.1f}",
+                        Scenario()->ScenarioScript, DisplayAllContacts, ActualTime));
+                }
+                break;
+            }
+            case VK_OEM_3:
+            {
+                // Co-op host only: "~" (the key left of "1", with or without Shift) pauses the running mission for
+                // every player and, pressed again, resumes it. Guests' presses do nothing.
+                const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+
+                if (multiplayer != nullptr && multiplayer->CooperativeCampaign && multiplayer->IsHost &&
+                    event.CtrlKey == 0 && !KeyHeld(VK_MENU) && Scenario() != nullptr)
+                {
+                    multiplayer->ToggleCampaignPause();
                 }
                 break;
             }
@@ -443,6 +517,21 @@ auto DispatchGuiEvent(MCGuiEvent& event) -> void
 
     const int32_t type = event.Type;
 
+    // Ctrl+Alt+right-click is a co-op test command (-coop-test-commands). Route it before normal GUI hit testing so an
+    // overlay (such as a unit bar or floating tag) cannot swallow the click before it reaches the tactical map handler.
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    const bool ctrlHeld = event.CtrlKey != 0 || KeyHeld(VK_CONTROL);
+    const bool altHeld = event.AltKey != 0 || KeyHeld(VK_MENU);
+    if (type == MCGuiEventType::RightButtonDown && ctrlHeld && altHeld && multiplayer != nullptr &&
+        multiplayer->HostTestCommandsEnabled() && Scenario() != nullptr && Turn > 0 &&
+        EventsToMissionResultsScreen == 0 && TacticalInterface() != nullptr && MainHolder() != nullptr &&
+        MainHolder()->GetActivePane() != nullptr)
+    {
+        event.Target = MainHolder()->GetActivePane();
+        TacticalInterface()->HandleEvent(event);
+        return;
+    }
+
     if (type == MCGuiEventType::Timer || (type >= MCGuiEventType::FirstPosted && type < 0x2401))
     {
         // Timer events and posted messages go to the tactical interface.
@@ -487,6 +576,14 @@ auto DispatchGuiEvent(MCGuiEvent& event) -> void
         TacticalInterface() != nullptr && EventsToMissionResultsScreen == 0 && Scenario() != nullptr && Turn > 0)
     {
         TacticalInterface()->HandleEvent(event);
+    }
+
+    // Diagnostic (co-op logistics): a click on a screen's column of screen buttons that goes to another window, or to
+    // none because a modal window is up (see MCLogistics::LogTabClick for the clicks the screens do get).
+    if (type == MCGuiEventType::LeftButtonDown && multiplayer != nullptr && multiplayer->CooperativeCampaign &&
+        Scenario() == nullptr && GlobalLog() != nullptr)
+    {
+        GlobalLog()->LogUndeliveredTabClick(event.X, event.Y, target.get(), UnderModal(target));
     }
 
     if (!UnderModal(target))
@@ -902,6 +999,7 @@ auto WindowProc(uint32_t message, uint32_t wParam, int32_t lParam) -> int32_t
             }
             else if (GFullScreen != 0 && ApplicationActive)
             {
+                SDL_Log("MCWindow: focus %s in a multiplayer game; leaving full screen", wParam != 0 ? "gained" : "lost");
                 InitWindowMode();
             }
 
@@ -927,10 +1025,15 @@ auto WindowProc(uint32_t message, uint32_t wParam, int32_t lParam) -> int32_t
         return 0;
     }
 
-    // Alt+Enter switches between full screen and a window (not during a movie).
-    if (message == WM_SYSKEYDOWN && wParam == VK_RETURN && AllowMagicWindowSwitching && gui.DisplayReady() &&
-        gui.SmackerWindow == nullptr)
+    // Alt+Enter switches between full screen and a window (not during a movie). Port: one press, one switch. A held
+    // key arrives again as WM_SYSKEYDOWN with the "was down" bit set (bit 30), and each repeat used to switch back.
+    const bool keyRepeat = (static_cast<uint32_t>(lParam) & (1u << 30)) != 0;
+
+    if (message == WM_SYSKEYDOWN && wParam == VK_RETURN && !keyRepeat && AllowMagicWindowSwitching &&
+        gui.DisplayReady() && gui.SmackerWindow == nullptr)
     {
+        SDL_Log("MCWindow: Alt+Enter pressed; switching to %s", GFullScreen != 0 ? "a window" : "full screen");
+
         if (GFullScreen != 0)
         {
             InitWindowMode();
@@ -957,8 +1060,14 @@ namespace
             InMouseCritSec = 1;
         }
 
+        // Port (diagnostic): a switch that starts and never ends shows in the log as a start with no end.
+        MCFrameLog::Scope part("screen switch");
+        const uint64_t started = SDL_GetTicks();
+        SDL_Log("MCWindow: screen switch to %s begins", fullScreen != 0 ? "full screen" : "a window");
         GFullScreen = fullScreen;
         GuiSystem().ResetDisplay(GWidth, GHeight, 8);
+        SDL_Log("MCWindow: screen switch to %s ended after %u ms", fullScreen != 0 ? "full screen" : "a window",
+                static_cast<uint32_t>(SDL_GetTicks() - started));
 
         if (marked)
         {

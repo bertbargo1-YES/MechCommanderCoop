@@ -5,11 +5,27 @@
 class MCInventoryList;
 class MCVehiclePurchaseBlock;
 
+/// <summary>
+/// The stock a purchase file gives a type that never runs out (the multiplayer and instant-action shops: every
+/// <c>NumAvailable = -1</c>). Any negative stock means unlimited; it is never counted down, never clamped to 0 by a
+/// stock change, and always allows a purchase.
+/// </summary>
+inline constexpr int32_t UnlimitedStock = -1;
+
+/// <summary>Whether <paramref name="available"/> stock allows buying <paramref name="quantity"/> (unlimited always does).</summary>
+inline constexpr bool StockAllows(int32_t available, int32_t quantity)
+{
+    return available < 0 || available >= quantity;
+}
+
 /// <summary>A vehicle type for sale, read from its profile.</summary>
 /// <remarks>Original source: <c>logistics\purchase.cpp</c> (<c>PurVehicleData</c>).</remarks>
 class MCPurVehicleData
 {
 public:
+    /// <summary>Whether this type never runs out.</summary>
+    bool Unlimited() const { return NumAvailable < 0; }
+
     /// <summary>Loads the description into <see cref="Description"/> once, when <paramref name="descIndex"/> is one.</summary>
     void LoadDescription(int32_t descIndex);
 
@@ -24,6 +40,8 @@ public:
     /// <summary><see cref="BaseCost"/> plus the components (<see cref="MCPurVehicle::CalcVehicleCost"/>).</summary>
     int32_t Cost = 0;
     int32_t DescIndex = -1;
+    /// <summary>The profile's Chassis (0 when missing); it names the type, see <see cref="MCLogVehicle::CrewExemptChassis"/>.</summary>
+    uint32_t Chassis = 0;
     /// <summary>The description text; empty for none.</summary>
     std::string Description;
     uint8_t MaxMoveSpeed = 0;
@@ -56,7 +74,10 @@ public:
     /// <summary>Frees every vehicle, its data and its row.</summary>
     void Clear();
 
-    /// <summary>Adds <paramref name="delta"/> to the stock of vehicle <paramref name="fileName"/> (never below 0).</summary>
+    /// <summary>
+    /// Adds <paramref name="delta"/> to the stock of vehicle <paramref name="fileName"/> (never below 0). An unlimited
+    /// type is left unlimited.
+    /// </summary>
     /// <returns>0, or -1 when there is none.</returns>
     int32_t ModVehicle(std::string_view fileName, int32_t delta);
 

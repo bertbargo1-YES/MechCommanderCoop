@@ -21,7 +21,9 @@
 #include "main/MCGamePaths.h"
 #include "main/MCMissionGlobals.h"
 #include "main/MCGameStrings.h"
+#include "main/MCCoopDiagnostics.h"
 #include "mission/MCScenario.h"
+#include "main/MCLogVehicle.h"
 #include "network/MCMultiPlayer.h"
 #include "object/MCAIControl.h"
 #include "object/MCArtillery.h"
@@ -64,6 +66,7 @@
 #include "object/MCEffectSystem.h"
 #include "object/MCForces.h"
 #include "object/MCMechWarrior.h"
+#include "sound/MCRadio.h"
 #include "object/MCMoverGameSystem.h"
 #include "sound/MCSoundSystem.h"
 #include "sprite/MCGVAppearance.h"
@@ -304,6 +307,20 @@ auto MCGroundVehicle::LoadProfile(MCFitIniFile& vehicleFile) -> int32_t
 
     CrewName = vehicleFile.Read<std::string>("Crew").value_or("");
     NotMineYet = vehicleFile.Read<bool>("NotMineYet").value_or(true);
+    HasCampaignPilot = vehicleFile.Read<bool>("CampaignPilot").value_or(false);
+
+    // Co-op campaign: the hover vehicles, the company's and the enemy's, are not held back by the terrain. They route
+    // with the mech's overlay costs (the mech's movement level) and the slopes do not slow them, so they move as
+    // consistently as the mechs.
+    if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        multiplayer != nullptr && multiplayer->CooperativeCampaign && ObjType != nullptr &&
+        MCLogVehicle::IsHover(MCLogVehicle::KindOf(static_cast<uint32_t>(ObjType->ObjTypeNum))))
+    {
+        MovesLikeMech = true;
+        OverlayWeightClass = 1;
+    }
+
+    CompanyUnitId = vehicleFile.Read<uint32_t>("CoopMechID").value_or(0);
     DescIndex = vehicleFile.Read<int32_t>("DescIndex").value_or(-1);
     DebugStatus = LoadGameString(static_cast<uint32_t>(DescIndex + 700), 0xfe);
     MCFitReader read(vehicleFile);
@@ -510,6 +527,12 @@ auto MCGroundVehicle::LoadProfile(MCFitIniFile& vehicleFile) -> int32_t
         if (amount == -1)
         {
             amount = MasterComponentList[ammo.MasterID].LongValue;
+        }
+
+        // A pilot-required company vehicle carries extra ammunition (the starting amount too, so a resupply fills it).
+        if (HasCampaignPilot)
+        {
+            amount = AmmoWithBonus(amount, CampaignVehicleAmmoBonusPercent);
         }
 
         ammo.Amount = static_cast<int16_t>(amount);
@@ -737,6 +760,50 @@ auto MCGroundVehicle::Disable(uint32_t cause) -> void
     }
 }
 
+auto MCGroundVehicle::StartWeaponRecycle(int32_t weaponIndex) -> void
+{
+    if (!HasCampaignPilot)
+    {
+        MCMover::StartWeaponRecycle(weaponIndex);
+        return;
+    }
+
+    Inventory[weaponIndex].ReadyTime =
+        RecycleWithFireRate(MasterComponentList[Inventory[weaponIndex].MasterID].RecycleTime,
+                            CampaignVehicleFireRatePercent) +
+        ScenarioTime;
+}
+
+auto MCGroundVehicle::ApplyCampaignPilotOutcome(bool died) -> void
+{
+    const std::shared_ptr<MCMechWarrior> pilot = Pilot.lock();
+
+    if (!HasCampaignPilot || pilot == nullptr)
+    {
+        return;
+    }
+
+    CampaignPilotDied = died;
+
+    if (died)
+    {
+        // As a pilot whose wounds reach 6 (Injure): the death call (the scream; the radio plays nothing once the
+        // pilot is no longer active, so it comes first), then the dead status, which draws the skull.
+        pilot->Wounds = 6.0f;
+        pilot->RadioMessage(MCRadioMessageType::Death, 0);
+        pilot->Status = 4;
+        return;
+    }
+
+    // As a mech pilot's ejection: the ejected status and the ejecting call, which draw the parachute. Eject() adds a
+    // wound (and would kill a pilot already at 5), but a surviving vehicle pilot is unhurt: the 40/60 roll is the only
+    // casualty rule. Pre-subtract the wound Eject() adds so the pilot's wounds are exactly as they were.
+    const float woundsBefore = pilot->Wounds;
+    pilot->Wounds = woundsBefore - 1.0f;
+    pilot->Eject();
+    pilot->Wounds = woundsBefore;
+}
+
 auto MCGroundVehicle::CreateVehiclePilot() -> void
 {
     const std::shared_ptr<MCMover> marine = CreateObjectAs<MCMover>(DefaultPilotId);
@@ -901,11 +968,13 @@ auto MCGroundVehicle::Update() -> int32_t
             // Every vertex travelled, the vehicle marks what it sees.
             if (Alignment == 1)
             {
-                Terrain()->MarkSeen(Position, Frame.J, 360.0f, GetProbeEffect() + Scenario()->MaxVisualRange, 1);
+                Terrain()->MarkSeen(Position, Frame.J, 360.0f, GetProbeEffect() + Scenario()->MaxVisualRange, 1,
+                                    PartId);
             }
             else if (Alignment == -1)
             {
-                Terrain()->MarkSeen(Position, Frame.J, 360.0f, GetProbeEffect() + Scenario()->MaxVisualRange, 2);
+                Terrain()->MarkSeen(Position, Frame.J, 360.0f, GetProbeEffect() + Scenario()->MaxVisualRange, 2,
+                                    PartId);
             }
 
             DistanceSinceMarkSeen = 0.0f;
@@ -1020,8 +1089,29 @@ auto MCGroundVehicle::Update() -> int32_t
         }
     }
 
-    if (Withdrawing != 0 && visibleNow == 0 && Pilot.lock()->Status != 2)
+    // The original withdraws a vehicle once it is off this machine's camera view. A co-op campaign withdraws it when it
+    // reaches its mission's exit zone or, with none, its own extraction point (MCCoopWithdrawal::LeavesNow): no
+    // camera decides.
+    const std::span<const MCCoopWithdrawal::Zone> exitZones = MCCoopWithdrawal::ActiveZones();
+    const bool cooperative = MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign;
+    const bool leaves = cooperative ? MCCoopWithdrawal::LeavesNow(exitZones, HasWithdrawGoal, WithdrawGoal.X,
+                                                                  WithdrawGoal.Y, Position.X, Position.Y)
+                                    : visibleNow == 0;
+
+    if (Withdrawing != 0 && Pilot.lock()->Status != 2 && leaves)
     {
+        if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+            multiplayer != nullptr && multiplayer->CooperativeCampaign)
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCMP_IDMAP;event=vehicle_withdrawal;reason={};mission={};part={};commander={};x={:.0f};y={:.0f};"
+                "time={:.1f};role={}",
+                exitZones.empty() ? "extraction_point" : "exit_zone",
+                Scenario() != nullptr ? Scenario()->ScenarioScript : "<none>", PartId, GetCommanderId(), Position.X,
+                Position.Y, ActualTime, multiplayer->IsHost ? "host" : "guest"));
+        }
+
+        ExitReached = true;
         ObjType->HandleDestruction(*this, 0);
     }
 
@@ -1058,7 +1148,7 @@ auto MCGroundVehicle::Update() -> int32_t
                                     static_cast<double>(heading.X) * normal.X;
     const double slope = AcosMatherr(headingDotNormal) * 57.2957795132;
 
-    if (slope != 90.0)
+    if (slope != 90.0 && !MovesLikeMech)
     {
         speed = static_cast<float>(speed - std::cos(slope * MCMoverMath::DegreesToRadians) * GvHillSpeedFactor * speed);
     }
@@ -1087,8 +1177,11 @@ auto MCGroundVehicle::Update() -> int32_t
             const float dz = -stepPos.Z;
             const float dy = Position.Y - stepPos.Y;
 
-            if (WarpFactor < std::sqrt(dz * dz + dy * dy + dx * dx))
+            const float hostStepMoved = NetChunkStepMoved(stepPos);
+
+            if (const float off = std::sqrt(dz * dz + dy * dy + dx * dx); WarpFactor < off)
             {
+                LogNetWarp(off, stepPos, hostStepMoved);
                 move.X = stepPos.X - Position.X;
                 move.Y = stepPos.Y - Position.Y;
                 move.Z = stepPos.Z;
@@ -1210,7 +1303,7 @@ auto MCGroundVehicle::Render() -> void
     }
     else
     {
-        const int32_t contactType = GetContactType(HomeTeam()->Id, tagged);
+        const int32_t contactType = DisplayedContactType(GetContactType(HomeTeam()->Id, tagged));
 
         if (contactType == 1)
         {
@@ -1286,6 +1379,8 @@ auto MCGroundVehicle::Render() -> void
             ElementList().Add(ElementList().Make<MCLineElement>(fromScreen, toScreen, 0xfd, std::nullopt, -100000, -1));
         }
     }
+
+    DrawWeaponRangeRings();
 
     // The selected vehicle's queued orders: waypoint markers, joined by lines when the queue is drawn as a path.
     if (!WaypointMarkerShapes().empty() && Selected != 0 && Pilot.lock() != nullptr &&

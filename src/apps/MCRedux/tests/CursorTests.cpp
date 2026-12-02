@@ -292,6 +292,14 @@ TEST_CASE_ISOLATED("game: every cursor shape is made before play and switching b
     }
 
     REQUIRE(shapes.size() > 2);
+
+    // The co-op unit hand-over stars (red 1, blue 2, green 3) are not in cursors.pak: the boot makes them too, and
+    // switching to them makes no more.
+    for (int32_t player = 0; player < 3; ++player)
+    {
+        shapes.push_back(static_cast<size_t>(MCHandOverCursorShape + player));
+    }
+
     // The boot made one per shape; a settled palette and an unchanged window make no more, whatever is shown. (The
     // slow part on Windows is the icon built when one is first shown over the window, which a hidden test window
     // never has, so the count is what is checked.)

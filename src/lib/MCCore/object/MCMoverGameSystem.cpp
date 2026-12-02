@@ -17,6 +17,7 @@ int32_t AntiMissileSystemStats[2][2] = {{1, 2}, {2, 2}};
 float DamageRateFrequency = 10.0f;
 float MaxVisualRadius = 0.0f;
 float WeaponRange[3] = {250.0f, 500.0f, 1000.0f};
+bool ShowWeaponRanges = false;
 float DefaultAttackRange = 75.0f;
 int32_t NumRangeRatings = 31;
 float RangeRatingIncrement = 30.0f;

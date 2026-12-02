@@ -9,8 +9,10 @@
 #include "lib/MCFile.h"
 #include "lib/MCFrameOfRef.h"
 #include "lib/MCVector2D.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCGameStrings.h"
 #include "mission/MCScenario.h"
+#include "mission/MCScenarioPart.h"
 #include "network/MCMultiPlayer.h"
 #include "object/MCArtillery.h"
 #include "object/MCArtilleryType.h"
@@ -56,6 +58,82 @@
 #include "terrain/MCTacticalMap.h"
 #include "terrain/MCTerrain.h"
 
+namespace
+{
+    auto LogAuthoredObjectIdentity(std::string_view event, int32_t inputPartId,
+                                   const std::shared_ptr<MCGameObject>& object, int32_t result,
+                                   bool usedLegacyGroupAlias) -> void
+    {
+        const std::shared_ptr<MCScenario> scenario = Scenario();
+        if (scenario == nullptr || object == nullptr)
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCMP_IDMAP;event={};mission={};input_part={};resolved=none;result={}", event,
+                scenario != nullptr ? scenario->ScenarioScript : "<none>", inputPartId, result));
+            return;
+        }
+
+        const uint32_t authoredPart = object->IdNumber;
+        std::string_view profile = "<not-scenario-part>";
+        int32_t teamId = -1;
+        int32_t active = -1;
+        int32_t exists = -1;
+        int32_t captureable = -1;
+        if (authoredPart < scenario->Parts.size())
+        {
+            const MCPart& part = scenario->Parts[authoredPart];
+            profile = part.ProfileName;
+            teamId = part.TeamId;
+            active = part.Active;
+            exists = part.Exists;
+            captureable = part.Captureable;
+        }
+
+        int32_t groupId = -1;
+        int32_t memberId = -1;
+        const auto mover = std::dynamic_pointer_cast<MCMover>(object);
+        if (mover != nullptr)
+        {
+            for (int32_t commanderId = 0; commanderId < NumCommanders() && groupId < 0; ++commanderId)
+            {
+                const auto commander = CommanderById(commanderId);
+                if (commander == nullptr)
+                {
+                    continue;
+                }
+                for (int32_t candidateGroup = 0; candidateGroup < MCCommander::MaxGroups && groupId < 0;
+                     ++candidateGroup)
+                {
+                    const auto group = commander->GetGroup(candidateGroup);
+                    if (group == nullptr)
+                    {
+                        continue;
+                    }
+                    for (int32_t candidateMember = 0; candidateMember < group->NumMovers(); ++candidateMember)
+                    {
+                        if (group->GetMover(candidateMember) == mover)
+                        {
+                            groupId = candidateGroup;
+                            memberId = candidateMember;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP_IDMAP;event={};mission={};input_part={};resolution={};authored_part={};scenario_part={};"
+            "runtime_part={};object_type={};profile={};commander={};team_id={};alignment={};group={};member={};"
+            "network_roster={};active={};exists={};runtime_exists={};captureable={};captured={};result={}",
+            event, scenario->ScenarioScript, inputPartId, usedLegacyGroupAlias ? "legacy_group_alias" : "direct_part",
+            authoredPart, authoredPart, object->PartId, static_cast<int32_t>(object->ObjectClass), profile,
+            object->GetCommanderId(), teamId, object->GetAlignment(), groupId, memberId,
+            mover != nullptr ? mover->NetRosterIndex : -1, active, exists, object->GetExists(), captureable,
+            object->IsCaptured(), result));
+    }
+}
+
 // Changing objects: objective markers, tonnage, sensors, explosions, salvage, animation, capture, names, strikes, elementals, prisoners, trains, gates, unit status, repair.
 
 auto ExecHbSetObjectivePos(MCAblRuntime& abl) -> void
@@ -68,6 +146,17 @@ auto ExecHbSetObjectivePos(MCAblRuntime& abl) -> void
     float x = abl.NextReal();
     float y = abl.NextReal();
     float z = abl.NextReal();
+
+    // Co-op: a marker the host's script sets goes to the guests. A script often sets one only once an earlier
+    // objective is decided, which a guest's own script run never sees happen (the host's objective status reaches it
+    // first), so MIS0104's extraction point never showed on a guest's map. Sent when the marker moves, not each tick.
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+
+    if (multiplayer != nullptr)
+    {
+        multiplayer->SendCampaignObjectivePosition(objectiveNumber, x, y, z);
+    }
+
     Scenario()->Objectives.SetPosition(objectiveNumber, x, y, z);
     abl.GetCodeToken();
 }
@@ -332,20 +421,62 @@ auto ExecHbSetRevealed(MCAblRuntime& abl) -> void
     lookVector.X = 0.0f;
     lookVector.Y = 0.0f;
     lookVector.Z = 0.0f;
-    Terrain()->MarkRadiusSeen(looker, lookVector, 360.0f, radius, static_cast<uint8_t>(teamId));
-
-    if (teamId == 1)
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    const bool cooperativeCampaign = multiplayer != nullptr && multiplayer->CooperativeCampaign;
+    // A script that holds a reveal (the captured HQ of MIS0504) re-issues it every tick, on the guests too (where
+    // the reveal is deferred to the host). The host still applies it every tick; it sends and logs it only when the
+    // throttle lets it, a guest logs it on the same schedule, and the guests hold it between the host's sends.
+    const bool announce = !cooperativeCampaign || !IsCampaignMapRevealTeamValid(teamId) ||
+                          multiplayer->ShouldSendCampaignMapReveal(static_cast<int8_t>(teamId), radius, looker.X,
+                                                                   looker.Y);
+    if (announce)
     {
-        InnerSphereTeam()->ScanBattlefield();
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP_IDMAP;event=set_revealed;mission={};mission_instance={};team={};radius={};x={};y={};role={}",
+            Scenario() != nullptr ? Scenario()->ScenarioScript : "<none>",
+            multiplayer != nullptr ? multiplayer->ActiveCampaignMissionInstance : 0, teamId, radius, looker.X,
+            looker.Y, cooperativeCampaign ? (multiplayer->IsHost ? "host" : "guest") : "single_player_or_pvp"));
     }
-    else
+    if (!cooperativeCampaign || multiplayer->IsHost)
     {
-        ClanTeam()->ScanBattlefield();
+        Terrain()->MarkRadiusSeen(looker, lookVector, 360.0f, radius, static_cast<uint8_t>(teamId));
+
+        if (teamId == 1)
+        {
+            InnerSphereTeam()->ScanBattlefield();
+        }
+        else
+        {
+            ClanTeam()->ScanBattlefield();
+        }
+
+        if (AlliedTeam())
+        {
+            AlliedTeam()->ScanBattlefield();
+        }
     }
 
-    if (AlliedTeam())
+    if (cooperativeCampaign)
     {
-        AlliedTeam()->ScanBattlefield();
+        if (multiplayer->IsHost)
+        {
+            if (announce)
+            {
+                const int32_t sendResult = IsCampaignMapRevealTeamValid(teamId)
+                                               ? multiplayer->SendCampaignMapReveal(static_cast<int8_t>(teamId),
+                                                                                    radius, looker.X, looker.Y)
+                                               : -1;
+                LogCooperativeCampaignDiagnostic(std::format(
+                    "MCMP: authored reveal executed missionInstance={} team={} radius={} center=({}, {}) sendResult={}",
+                    multiplayer->ActiveCampaignMissionInstance, teamId, radius, looker.X, looker.Y, sendResult));
+            }
+        }
+        else if (announce)
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCMP: deferred local authored reveal to host missionInstance={} team={} radius={} center=({}, {})",
+                multiplayer->ActiveCampaignMissionInstance, teamId, radius, looker.X, looker.Y));
+        }
     }
 
     abl.GetCodeToken();
@@ -499,6 +630,23 @@ auto ExecHbSetCaptureable(MCAblRuntime& abl) -> void
         }
     }
 
+    if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        multiplayer != nullptr && multiplayer->CooperativeCampaign)
+    {
+        const int32_t appliedCaptureable =
+            object != nullptr && object->ObjectClass == MCObjectClass::GroundVehicle
+                ? static_cast<MCGroundVehicle&>(*object).Captureable
+                : captureable;
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP: authored setCaptureable part={} class={} requested={} applied={} found={} role={}", partId,
+            object != nullptr ? std::to_underlying(object->ObjectClass) : -1, captureable, appliedCaptureable,
+            object != nullptr, multiplayer->IsHost ? "host" : "guest"));
+    }
+
+    LogAuthoredObjectIdentity("set_captureable", partId,
+                              object != nullptr ? std::static_pointer_cast<MCGameObject>(object) : nullptr,
+                              object != nullptr ? static_cast<MCGameObject&>(*object).IsCaptureable() : -1, false);
+
     abl.GetCodeToken();
 }
 
@@ -525,11 +673,36 @@ auto ExecHbIsCaptured(MCAblRuntime& abl) -> MCAblTypeId
     }
     else
     {
-        std::shared_ptr<MCBaseObject> object = ObjectList()->FindObjectFromPart(partId);
+        // Co-op: a mission script's number names the mission's own unit (the Clan's or the allies'), not a unit of the
+        // player who now holds that commander. MIS0301 asks isCaptured(910) about the Clan's Mobile HQ (commander 1,
+        // group 1, member 2); with a second player in the game commander 1 is theirs, the HQ at commander 4's 2062
+        // was passed over as "not the same team", and the reveal the capture earns never ran (host log, session of
+        // 2026-11-15/16: legacy_lookup input_part=910 ... candidate_slots=commander4:team-1:part2062 ...
+        // sameTeamfalse;result=unresolved).
+        bool usedLegacyGroupAlias = false;
+        std::shared_ptr<MCBaseObject> object = FindObject(abl, partId, &usedLegacyGroupAlias, true);
 
         if (object && static_cast<MCGameObject&>(*object).IsCaptured())
         {
             numCaptured = 1;
+        }
+
+        const std::shared_ptr<MCScenario> scenario = Scenario();
+        const auto resolved = object != nullptr ? std::static_pointer_cast<MCGameObject>(object) : nullptr;
+        const bool targetRelevant = partId == 910 || partId == 2062 ||
+                                    (resolved != nullptr && resolved->IdNumber == 8);
+        if (targetRelevant && scenario != nullptr)
+        {
+            static std::unordered_map<std::string, int32_t> lastLoggedResult;
+            const std::string key = std::format("{}:{}:{}", partId,
+                                                resolved != nullptr ? resolved->PartId : -1,
+                                                scenario->ScenarioScript);
+            const auto [it, inserted] = lastLoggedResult.emplace(key, numCaptured);
+            if (inserted || it->second != numCaptured)
+            {
+                it->second = numCaptured;
+                LogAuthoredObjectIdentity("is_captured", partId, resolved, numCaptured, usedLegacyGroupAlias);
+            }
         }
     }
 
@@ -544,7 +717,8 @@ auto ExecHbIsCapturable(MCAblRuntime& abl) -> MCAblTypeId
     abl.GetCodeToken();
     abl.ExecExpression();
     int captureable = 0;
-    std::shared_ptr<MCBaseObject> object = ObjectList()->FindObjectFromPart(abl.Top().Integer);
+    // The mission's own unit, as isCaptured reads the number (see ExecHbIsCaptured).
+    std::shared_ptr<MCBaseObject> object = FindObject(abl, abl.Top().Integer, nullptr, true);
 
     if (object)
     {
@@ -646,19 +820,30 @@ namespace
 {
     /// <summary>callstrike / callstrikeex: an artillery strike on an object, or on a point at ground level.</summary>
     auto CallStrike(int32_t strikeType, int32_t targetId, MCVector3D& position, int forClansOnPoint,
-                    int forClansOnTarget, float delay) -> void
+                    int forClansOnTarget, float delay, int32_t commanderOverride = -1) -> void
     {
         const auto target = std::static_pointer_cast<MCGameObject>(ObjectList()->FindObjectFromPart(targetId));
 
         if (!target)
         {
             position.Z = MCTerrain::GetTerrainElevation(position);
-            MCTacticalInterface::CallStrike(strikeType, position, nullptr, false, forClansOnPoint != 0, delay);
+            MCTacticalInterface::CallStrike(strikeType, position, nullptr, false,
+                                             commanderOverride < 0 && forClansOnPoint != 0, delay, commanderOverride);
         }
         else
         {
-            MCTacticalInterface::CallStrike(strikeType, std::nullopt, target, false, forClansOnTarget != 0, delay);
+            MCTacticalInterface::CallStrike(strikeType, std::nullopt, target, false,
+                                             commanderOverride < 0 && forClansOnTarget != 0, delay,
+                                             commanderOverride);
         }
+    }
+
+    /// <summary>Runs a scripted co-op strike on the host, then lets the normal world-state chunk replicate it.</summary>
+    auto CooperativeScriptStrikeCommander(bool forClans) -> int32_t
+    {
+        // The co-op FIT reserves commanders 0-2 for the human players and remaps the authored mission commanders
+        // 0-2 to 3-5. Script callstrike's original single-player mapping is IS commander 0 / Clan commander 1.
+        return forClans ? 4 : 3;
     }
 }
 
@@ -666,7 +851,8 @@ auto ExecHbCallStrike(MCAblRuntime& abl) -> void
 {
     abl.GetCodeToken();
 
-    if (MultiPlayer())
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    if (multiplayer != nullptr && !multiplayer->CooperativeCampaign)
     {
         Fatal(0, " ABL: Calling ArtilleryStrike in Multiplayer game ");
     }
@@ -681,8 +867,14 @@ auto ExecHbCallStrike(MCAblRuntime& abl) -> void
     position.Y = abl.NextReal();
     position.Z = abl.NextReal();
     int forClans = abl.NextInteger() == 1 ? 1 : 0;
+    if (multiplayer != nullptr && !multiplayer->IsServer)
+    {
+        abl.GetCodeToken();
+        return;
+    }
     // Original behaviour: the clan flag only counts for a strike on a point.
-    CallStrike(strikeType, targetId, position, forClans, 0, -1.0f);
+    CallStrike(strikeType, targetId, position, forClans, 0, -1.0f,
+               multiplayer != nullptr ? CooperativeScriptStrikeCommander(forClans != 0) : -1);
     abl.GetCodeToken();
 }
 
@@ -690,7 +882,8 @@ auto ExecHbCallStrikeEx(MCAblRuntime& abl) -> void
 {
     abl.GetCodeToken();
 
-    if (MultiPlayer())
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    if (multiplayer != nullptr && !multiplayer->CooperativeCampaign)
     {
         Fatal(0, " ABL: Calling ArtilleryStrike in Multiplayer game ");
     }
@@ -712,7 +905,14 @@ auto ExecHbCallStrikeEx(MCAblRuntime& abl) -> void
         delay = 0.0f;
     }
 
-    CallStrike(strikeType, targetId, position, forClans, forClans, delay);
+    if (multiplayer != nullptr && !multiplayer->IsServer)
+    {
+        abl.GetCodeToken();
+        return;
+    }
+
+    CallStrike(strikeType, targetId, position, forClans, forClans, delay,
+               multiplayer != nullptr ? CooperativeScriptStrikeCommander(forClans != 0) : -1);
     abl.GetCodeToken();
 }
 

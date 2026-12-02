@@ -27,15 +27,28 @@ void HandleAppPlayerCheckIn(uint32_t fromID, std::span<const uint8_t> msg);
 void HandleAppPlayerSetup(uint32_t fromID, std::span<const uint8_t> msg);
 void HandleAppPlayerCheckInReceipt(uint32_t fromID, std::span<const uint8_t> msg);
 void HandleAppStartPlanning(uint32_t fromID, std::span<const uint8_t> msg);
-void HandleAppReadyForBattle(uint32_t fromID, std::span<const uint8_t> msg);
+void HandleAppReadyForBattle(uint32_t fromID, std::span<const uint8_t> msg, bool isReady);
+void HandleAppCampaignDeploymentReadyRequest(uint32_t fromID, std::span<const uint8_t> msg);
+void HandleAppCampaignDeploymentReadyChanged(uint32_t fromID, std::span<const uint8_t> msg);
 void HandleAppJoinTeam(uint32_t fromID, std::span<const uint8_t> msg);
 void HandleAppRPUpdate(uint32_t fromID, std::span<const uint8_t> msg);
 void HandleAppTechbaseChange(uint32_t fromID, std::span<const uint8_t> msg);
 void HandleAppSwitchScreen(uint32_t fromID, std::span<const uint8_t> msg);
 void HandleAppStartScenario(uint32_t fromID, std::span<const uint8_t> msg);
 void HandleAppEndScenario(uint32_t fromID, std::span<const uint8_t> msg);
+/// <summary>Guest: applies the host's pause or resume of the running co-op mission (drops anything else).</summary>
+void HandleAppCampaignPause(uint32_t fromID, std::span<const uint8_t> msg);
+/// <summary>Guest: adopts the host's difficulty for the co-op session (drops anything not from the host).</summary>
+void HandleAppCampaignDifficulty(uint32_t fromID, std::span<const uint8_t> msg);
+/// <summary>Host: records that a guest's mission has finished starting up (drops reports that are not valid).</summary>
+void HandleAppCampaignStartupDone(uint32_t fromID, std::span<const uint8_t> msg);
+/// <summary>Host: a guest asks to hand one of its units to another player (checked, then committed or dropped).</summary>
+void HandleAppCampaignUnitTransferRequest(uint32_t fromID, std::span<const uint8_t> msg);
+/// <summary>Guest: applies the host's handover of one unit's command (drops anything else).</summary>
+void HandleAppCampaignUnitTransferCommit(uint32_t fromID, std::span<const uint8_t> msg);
 void HandleAppPlayerOrder(uint32_t fromID, std::span<const uint8_t> msg);
 void HandleAppPlayerMoverGroup(uint32_t fromID, std::span<const uint8_t> msg);
+void HandleAppCampaignPlayerMoverGroup(uint32_t fromID, std::span<const uint8_t> msg);
 void HandleAppPlayerArtillery(uint32_t fromID, std::span<const uint8_t> msg);
 /// <summary>Gives each rostered mover its move and status chunks and order id (drops out-of-order updates).</summary>
 void HandleAppMoverUpdate(uint32_t fromID, std::span<const uint8_t> msg);
@@ -57,6 +70,8 @@ uint32_t GetCheckSum(std::string_view fileName);
 
 void HandleAppFileInquiry(uint32_t fromID, std::span<const uint8_t> msg);
 void HandleAppFileReport(uint32_t fromID, std::span<const uint8_t> msg);
+/// <summary>Accepts the host's campaign mover protocol announcement, which precedes the StartMatch message.</summary>
+void HandleAppCampaignMoverProtocolVersion(uint32_t fromID, std::span<const uint8_t> msg);
 void HandleAppLoadMission(uint32_t fromID, std::span<const uint8_t> msg);
 void HandleAppStart(uint32_t fromID, std::span<const uint8_t> msg);
 

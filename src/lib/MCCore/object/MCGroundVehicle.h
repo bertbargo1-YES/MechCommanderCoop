@@ -4,6 +4,8 @@
 #include "object/MCMover.h"
 #include "object/MCPilotOrders.h"
 
+class MCGroundVehicleControlData;
+
 class MCFitIniFile;
 class MCSmoke;
 
@@ -99,8 +101,18 @@ public:
     /// <summary>The long name (Mover::debugStatus).</summary>
     std::string_view GetIfaceName() override { return DebugStatus.c_str(); }
 
+    /// <summary>The weapon's recycle, faster for a company vehicle with a campaign pilot.</summary>
+    void StartWeaponRecycle(int32_t weaponIndex) override;
+
     /// <summary>A networked vehicle's movement: follows the move chunks.</summary>
     virtual void NetUpdateMovement();
+    /// <summary>
+    /// Port (co-op guest): a standing copy turns its body to the host's facing at the pivot rate; true while it is
+    /// turning (the frame's controls are set).
+    /// </summary>
+    bool PivotToHostFacing(MCGroundVehicleControlData& controlData);
+    /// <summary>Port (co-op guest): turns the turret toward the host's turret angle; false with no host angle yet.</summary>
+    bool TurnTurretToHost(MCGroundVehicleControlData& controlData);
     /// <summary>Rolls a critical hit on the vehicle table; may disable movement or the turret.</summary>
     virtual int CalcCriticalHitV(int32_t& hitLocation);
     /// <summary>The control data's throttle.</summary>
@@ -177,6 +189,35 @@ public:
     std::string CrewName;
     /// <summary>Profile "NotMineYet" (true when missing).</summary>
     bool NotMineYet = false;
+    /// <summary>A company vehicle (bought or won by the company), not a mission-handed one: the player's to repair.</summary>
+    bool IsCompanyVehicle() const { return !NotMineYet; }
+    /// <summary>
+    /// Profile "CampaignPilot" (false when missing): a company vehicle whose pilot is a campaign MechWarrior. Only such
+    /// a vehicle uses the campaign casualty rule and goes through the pilot results; the built-in crews of exempt,
+    /// scripted and enemy vehicles never do.
+    /// </summary>
+    bool HasCampaignPilot = false;
+    /// <summary>
+    /// Co-op campaign: a hover vehicle (the company's or the enemy's) moves as a mech does: it plans its route with the mech's overlay costs
+    /// (<see cref="MCMover::OverlayWeightClass"/> 1) and the slopes do not slow it. Set when the profile loads.
+    /// </summary>
+    bool MovesLikeMech = false;
+    /// <summary>
+    /// Applies the decided fate of the campaign pilot of this destroyed vehicle: died (wounds 6, the dead status and
+    /// radio call: the skull) or ejected and lives (the ejected status and radio call: the parachute), as the mech
+    /// pilot's two outcomes show on the tactical bar. Nothing for a vehicle without a campaign pilot.
+    /// </summary>
+    void ApplyCampaignPilotOutcome(bool died);
+
+    /// <summary>
+    /// Profile "CoopMechID" (0 when missing): the company id of a co-op campaign vehicle, which the mission results
+    /// use to find the company vehicle again (scripted vehicles have none).
+    /// </summary>
+    uint32_t CompanyUnitId = 0;
+    /// <summary>The campaign pilot's fate was decided (once per vehicle; the destruction handler can run more than once).</summary>
+    bool CampaignPilotCasualtyResolved = false;
+    /// <summary>The campaign pilot died with the vehicle (decided by the host, or in single player).</summary>
+    bool CampaignPilotDied = false;
     /// <summary>The marine who bailed out (createVehiclePilot); the mech list owns him.</summary>
     std::weak_ptr<MCMover> VehiclePilot;
     /// <summary>Set once mineCheck has handled the current cell's mine; cleared when the vehicle is on a cell

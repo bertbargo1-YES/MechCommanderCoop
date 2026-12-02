@@ -1,9 +1,17 @@
 #include "stdafx.h"
 #include "MCTest.h"
 #include "gui/MCGuiGlobals.h"
+#include "gui/MCGuiSystem.h"
+#include "gui/MCScrollPane.h"
+#include "lib/MCFitIniFile.h"
+#include "logistics/MCPurchaseDlg.h"
+#include "logistics/MCLogPort.h"
+#include "logistics/MCRepairScreen.h"
 #include "logistics/MCUnitLimits.h"
 #include "main/MCForceMessages.h"
+#include "main/MCGameContext.h"
 #include "main/MCLogistics.h"
+#include "network/MCMultiPlayer.h"
 
 namespace
 {
@@ -171,6 +179,29 @@ TEST_CASE("logistics: a mech list keeps its mechs by tonnage when sorted, first 
     CHECK_EQ(list.GetMechCount(), 0);
 }
 
+TEST_CASE("logistics: widgetless unit lists can be destroyed while the repair pane is alive")
+{
+    MCTestContextScope context;
+    context.Context().SetGuiSystem(std::make_shared<MCGuiSystem>());
+    LogisticsScope scope;
+    scope.Logistics.RepairScreen = std::make_shared<MCRepairScreen>();
+    scope.Logistics.RepairScreen->UnitPane = std::make_shared<MCScrollPane>();
+
+    {
+        MCLogMechList temporary;
+        const std::shared_ptr<MCLogMech> mech = Mech(1, 25.0f);
+        CHECK(mech->RepairBlock == nullptr);
+        temporary.AddMech(mech, false);
+    }
+
+    {
+        MCLogVehicleList temporary;
+        const std::shared_ptr<MCLogVehicle> vehicle = Vehicle(15.0f);
+        CHECK(vehicle->RepairBlock == nullptr);
+        temporary.Vehicles.push_back(vehicle);
+    }
+}
+
 TEST_CASE("logistics: a pilot list orders pilots by rank, then callsign, and heals the living")
 {
     MCLogWarriorList list;
@@ -318,6 +349,335 @@ TEST_CASE("logistics: a pilot's index shifts with the pilots before it, and requ
     logistics.MultiplayerInitialized = false;
 }
 
+TEST_CASE("vehicle pilots: only company vehicles outside the exempt types need a campaign pilot to deploy")
+{
+    // The exempt types, by chassis: Swiftwind, APC (both profiles), Pegasus, Mine Layer, Sweeper, Refit Truck (both
+    // profiles), Light Transport and Armored Car (one chassis), Savannah, Centipede, Ammo Truck.
+    for (const uint32_t chassis : {426u, 402u, 471u, 609u, 505u, 478u, 479u, 415u, 446u, 904u, 908u})
+    {
+        MCTest::Scope scope(std::format("exempt chassis {}", chassis));
+        CHECK(MCLogVehicle::IsCrewExemptChassis(chassis));
+        MCLogVehicle exempt;
+        exempt.Chassis = chassis;
+        CHECK(!exempt.RequiresCampaignPilot());
+        CHECK(exempt.CanDeploy());
+    }
+
+    // The pilot-required test and shop types, among them the Harasser (412), Saracen (503) and Manticore (905).
+    for (const uint32_t chassis : {412u, 503u, 905u, 472u, 43u, 474u, 425u, 405u, 424u, 473u, 416u, 470u, 903u, 907u, 906u})
+    {
+        MCTest::Scope scope(std::format("pilot-required chassis {}", chassis));
+        CHECK(!MCLogVehicle::IsCrewExemptChassis(chassis));
+        MCLogVehicle vehicle;
+        vehicle.Chassis = chassis;
+        CHECK(vehicle.RequiresCampaignPilot());
+        CHECK(!vehicle.CanDeploy());
+        vehicle.PilotIndex = 0;
+        CHECK(vehicle.CanDeploy());
+    }
+
+    // Repair All: structure first, then armor, a point at a time, as far as the wallet goes.
+    MCLogVehicle damaged;
+    CHECK(!damaged.NeedsRepair());
+    damaged.MaxInternalStructure = {10, 10, 10, 10, 10};
+    damaged.CurInternalStructure = {10, 6, 10, 0, 10};
+    damaged.MaxArmorPoints = {20, 20, 20, 20, 20};
+    damaged.CurArmorPoints = {20, 15, 20, 20, 18};
+    CHECK(damaged.NeedsRepair());
+    int32_t wallet = 1000;
+    // 14 structure points at 5 and 7 armor points at 2: 84.
+    CHECK(!damaged.RepairWithin(wallet, 5, 2));
+    CHECK_EQ(wallet, 1000 - 84);
+    CHECK(!damaged.NeedsRepair());
+    CHECK_EQ(damaged.CurInternalStructure[3], 10);
+    CHECK_EQ(damaged.CurArmorPoints[1], 20);
+    CHECK(!damaged.RepairWithin(wallet, 5, 2));
+    CHECK_EQ(wallet, 1000 - 84);
+
+    // Short of points: the structure goes first and the wallet is spent down to what a point costs.
+    MCLogVehicle poor;
+    poor.MaxInternalStructure = {10, 10, 10, 10, 10};
+    poor.CurInternalStructure = {10, 6, 10, 0, 10};
+    poor.MaxArmorPoints = {20, 20, 20, 20, 20};
+    poor.CurArmorPoints = {10, 20, 20, 20, 20};
+    int32_t purse = 33;
+    CHECK(poor.RepairWithin(purse, 5, 2));
+    CHECK_EQ(purse, 3);
+    CHECK_EQ(poor.CurInternalStructure[1], 10);
+    CHECK_EQ(poor.CurInternalStructure[3], 2);
+    CHECK_EQ(poor.CurArmorPoints[0], 10);
+    CHECK(poor.NeedsRepair());
+
+    // The types that keep their built-in crew (the scout cars) need no pilot; the combat vehicles do.
+    CHECK(MCLogVehicle::IsCrewExemptChassis(426));
+    CHECK(!MCLogVehicle::IsCrewExemptChassis(412));
+
+    // The refit trucks (478, 479) and the ammo truck (908) are the supply trucks, and only they: nothing repairs them, in
+    // the Mech Bay or in a mission, so their card says so. The other crew-exempt types are repaired as usual.
+    for (const uint32_t chassis : {478u, 479u, 908u})
+    {
+        MCTest::Scope scope(std::format("supply truck chassis {}", chassis));
+        CHECK(MCLogVehicle::IsSupplyTruckChassis(chassis));
+        MCLogVehicle truck;
+        truck.Chassis = chassis;
+        truck.MaxInternalStructure = {10, 10, 10, 10, 10};
+        truck.CurInternalStructure = {10, 4, 10, 10, 10};
+        truck.MaxArmorPoints = {20, 20, 20, 20, 20};
+        truck.CurArmorPoints = {20, 20, 20, 20, 3};
+        CHECK(!truck.NeedsRepair());
+        int32_t purse = 1000;
+        CHECK(!truck.RepairWithin(purse, 5, 2));
+        CHECK_EQ(purse, 1000);
+        CHECK_EQ(truck.CurInternalStructure[1], 4);
+        CHECK_EQ(truck.CurArmorPoints[4], 3);
+    }
+
+    for (const uint32_t chassis : {426u, 402u, 471u, 609u, 505u, 415u, 446u, 904u, 412u, 503u, 905u})
+    {
+        MCTest::Scope scope(std::format("not a supply truck chassis {}", chassis));
+        CHECK(!MCLogVehicle::IsSupplyTruckChassis(chassis));
+        MCLogVehicle vehicle;
+        vehicle.Chassis = chassis;
+        vehicle.MaxInternalStructure = {10, 10, 10, 10, 10};
+        vehicle.CurInternalStructure = {10, 4, 10, 10, 10};
+        vehicle.MaxArmorPoints = {20, 20, 20, 20, 20};
+        vehicle.CurArmorPoints = {20, 20, 20, 20, 20};
+        CHECK(vehicle.NeedsRepair());
+    }
+
+    // The kinds, for the name line and the hover rules: the Shrek is a carrier, the Condor a hover tank, the Bulldog a
+    // tank; the mine layer, the sweeper and the APC have no kind (their names say it).
+    CHECK(MCLogVehicle::KindOf(470) == MCLogVehicle::Kind::Carrier);
+    CHECK(MCLogVehicle::KindOf(474) == MCLogVehicle::Kind::HoverTank);
+    CHECK(MCLogVehicle::KindOf(405) == MCLogVehicle::Kind::Tank);
+    CHECK(MCLogVehicle::KindOf(609) == MCLogVehicle::Kind::Other);
+    CHECK(MCLogVehicle::KindOf(505) == MCLogVehicle::Kind::Other);
+    CHECK(MCLogVehicle::KindOf(402) == MCLogVehicle::Kind::Other);
+    CHECK(MCLogVehicle::IsHover(MCLogVehicle::KindOf(471)));
+    CHECK(MCLogVehicle::IsHover(MCLogVehicle::KindOf(446)));
+    CHECK(MCLogVehicle::IsHover(MCLogVehicle::KindOf(412)));
+    CHECK(!MCLogVehicle::IsHover(MCLogVehicle::KindOf(470)));
+    CHECK(!MCLogVehicle::IsHover(MCLogVehicle::KindOf(426)));
+
+    // A vehicle the mission handed over keeps its crew whatever its type.
+    MCLogVehicle handedOver;
+    handedOver.Chassis = 412;
+    handedOver.NotMineYet = true;
+    CHECK(!handedOver.RequiresCampaignPilot());
+    CHECK(handedOver.CanDeploy());
+}
+
+TEST_CASE("vehicle pilots: a pilot crews one unit across mechs and vehicles, and the campaign decides who needs one")
+{
+    // A co-op campaign (no session: the assignments below are the authoritative ones).
+    MCTestContextScope context;
+    context.Context().SetMultiPlayer(std::make_shared<MCMultiPlayer>());
+    context.Context().MultiPlayer()->CooperativeCampaign = true;
+    LogisticsScope scope;
+    MCLogistics& logistics = scope.Logistics;
+    logistics.AssignedWarriorList->Warriors.push_back(Warrior(0, "ALPHA", 1, true));
+    logistics.AssignedWarriorList->Warriors.push_back(Warrior(1, "BRAVO", 2, true));
+    logistics.AssignedWarriorList->Warriors.push_back(Warrior(2, "CHARLIE", 3, true));
+
+    auto harasser = Vehicle(25.0f, true);
+    harasser->Chassis = 412;
+    auto swiftwind = Vehicle(5.0f, true);
+    swiftwind->Chassis = 426;
+    auto mech = Mech(0, 50.0f, true);
+    logistics.ForceVehicleList->Vehicles.push_back(harasser);
+    logistics.ForceVehicleList->Vehicles.push_back(swiftwind);
+    logistics.ForceMechList->Mechs.push_back(mech);
+
+    // A campaign vehicle takes a pilot by index and gives it back with -1.
+    CHECK(logistics.CampaignVehiclesNeedPilots());
+    CHECK(!logistics.CanDeployVehicle(*harasser));
+    logistics.SetVehiclePilot(0, 1, false, true);
+    CHECK_EQ(harasser->PilotIndex, 1);
+    CHECK(logistics.CanDeployVehicle(*harasser));
+    CHECK(logistics.PilotInOtherUnit(1, nullptr));
+    CHECK(!logistics.PilotInOtherUnit(1, harasser.get()));
+    CHECK(!logistics.PilotInOtherUnit(0, nullptr));
+
+    // That pilot cannot also take the mech, and a mech's pilot cannot take the vehicle.
+    logistics.SetPilot(0, 1, false, true);
+    CHECK_EQ(mech->PilotIndex, -1);
+    mech->PilotIndex = 2;
+    logistics.SetVehiclePilot(0, 2, false, true);
+    CHECK_EQ(harasser->PilotIndex, 1);
+
+    // The exempt vehicle takes no pilot.
+    logistics.SetVehiclePilot(1, 0, false, true);
+    CHECK_EQ(swiftwind->PilotIndex, -1);
+    CHECK(logistics.CanDeployVehicle(*swiftwind));
+
+    // Pilot indexes shift for vehicles as for mechs, and a negative one takes the pilot off.
+    logistics.ShiftPilots(1, 2);
+    CHECK_EQ(harasser->PilotIndex, 3);
+    CHECK_EQ(mech->PilotIndex, 4);
+    logistics.SetVehiclePilot(0, -1, false, true);
+    CHECK_EQ(harasser->PilotIndex, -1);
+    CHECK(!logistics.CanDeployVehicle(*harasser));
+
+    // A pilot index that names nobody is refused.
+    logistics.SetVehiclePilot(0, 9, false, true);
+    CHECK_EQ(harasser->PilotIndex, -1);
+
+    // Outside the co-op campaign (single player, player-versus-player, instant action) vehicles need no pilot.
+    context.Context().MultiPlayer()->CooperativeCampaign = false;
+    CHECK(!logistics.CampaignVehiclesNeedPilots());
+    CHECK(logistics.CanDeployVehicle(*harasser));
+    logistics.SetVehiclePilot(0, 0, false, true);
+    CHECK_EQ(harasser->PilotIndex, -1);
+    context.Context().MultiPlayer()->CooperativeCampaign = true;
+}
+
+TEST_CASE("co-op pilots: a pilot already in one mech is refused for a second, whoever asks")
+{
+    // In play (2026-11-20): the guest's request put LYNX in the Mad Cat on the host, and the host's stale pilot list
+    // put LYNX in its own Hunchback 0.8 s later. From then on the host's pilot indexes were off, and picking up a mech's
+    // pilot at an index past the list ended the game.
+    MCTestContextScope context;
+    context.Context().SetMultiPlayer(std::make_shared<MCMultiPlayer>());
+    context.Context().MultiPlayer()->CooperativeCampaign = true;
+    LogisticsScope scope;
+    MCLogistics& logistics = scope.Logistics;
+    logistics.AssignedWarriorList->Warriors.push_back(Warrior(0, "HUNTER", 1, true));
+    logistics.AssignedWarriorList->Warriors.push_back(Warrior(1, "LYNX", 2, true));
+    auto madCat = Mech(0, 75.0f, true);
+    auto hunchback = Mech(1, 50.0f, true);
+    logistics.ForceMechList->Mechs.push_back(madCat);
+    logistics.ForceMechList->Mechs.push_back(hunchback);
+
+    // The Mad Cat has LYNX (set directly: the records here have no rows to draw a boarded pilot on).
+    madCat->PilotIndex = 1;
+    CHECK(logistics.PilotInOtherUnit(1, hunchback.get()));
+    CHECK(!logistics.PilotInOtherUnit(1, madCat.get()));
+    CHECK(!logistics.PilotInOtherUnit(0, nullptr));
+
+    // The Hunchback is refused LYNX, by an authoritative update (a guest's request applied on the host, the host's
+    // commit applied on a guest) as by the player's own drop.
+    logistics.SetPilot(1, 1, false, true);
+    CHECK_EQ(hunchback->PilotIndex, -1);
+    logistics.SetPilot(1, 1, false, false);
+    CHECK_EQ(hunchback->PilotIndex, -1);
+    CHECK_EQ(madCat->PilotIndex, 1);
+}
+
+TEST_CASE("vehicle pilots: a co-op mission's vehicle results keep survivors with pilot and condition and release a lost pilot")
+{
+    MCTestContextScope context;
+    context.Context().SetMultiPlayer(std::make_shared<MCMultiPlayer>());
+    context.Context().MultiPlayer()->CooperativeCampaign = true;
+    LogisticsScope scope;
+    MCLogistics& logistics = scope.Logistics;
+    logistics.AssignedWarriorList->Warriors.push_back(Warrior(0, "ALPHA", 1, true));
+    logistics.AssignedWarriorList->Warriors.push_back(Warrior(1, "BRAVO", 2, true));
+    logistics.AssignedWarriorList->Warriors.push_back(Warrior(2, "CHARLIE", 3, true));
+
+    const auto companyVehicle = [](uint32_t chassis, uint32_t id, int32_t pilot, bool deployed)
+    {
+        auto vehicle = Vehicle(30.0f, true);
+        vehicle->Chassis = chassis;
+        vehicle->CooperativeMechID = id;
+        vehicle->PilotIndex = pilot;
+        vehicle->Deployed = deployed;
+        vehicle->CurInternalStructure = {1, 1, 1, 1, 1};
+        vehicle->CurArmorPoints = {2, 2, 2, 2, 2};
+        return vehicle;
+    };
+    // A Harasser that survives (pilot BRAVO), a Saracen that is lost (pilot CHARLIE), an exempt Swiftwind that
+    // survives, and a Manticore that stayed home (pilot ALPHA).
+    auto harasser = companyVehicle(412, 101, 1, true);
+    auto saracen = companyVehicle(503, 102, 2, true);
+    auto swiftwind = companyVehicle(426, 103, -1, true);
+    auto manticore = companyVehicle(905, 104, 0, false);
+
+    for (const auto& vehicle : {harasser, saracen, swiftwind, manticore})
+    {
+        logistics.ForceVehicleList->Vehicles.push_back(vehicle);
+    }
+
+    const std::string path = (std::filesystem::temp_directory_path() / "mc_vehicle_results_test.fit").string();
+    {
+        std::ofstream out(path, std::ios::binary);
+        out << "FITini\n[VehicleResults]\nul NumVehicleResults = 2\n"
+               "[VehicleResult0]\nul CoopMechID = 101\n"
+               "uc Structure0 = 3\nuc Structure1 = 4\nuc Structure2 = 5\nuc Structure3 = 6\nuc Structure4 = 7\n"
+               "uc Armor0 = 10\nuc Armor1 = 11\nuc Armor2 = 12\nuc Armor3 = 13\nuc Armor4 = 14\n"
+               "[VehicleResult1]\nul CoopMechID = 103\n"
+               "uc Structure0 = 1\nuc Structure1 = 1\nuc Structure2 = 1\nuc Structure3 = 1\nuc Structure4 = 1\n"
+               "uc Armor0 = 0\nuc Armor1 = 0\nuc Armor2 = 0\nuc Armor3 = 0\nuc Armor4 = 0\nFITend\n";
+    }
+
+    MCFitIniFile results;
+    REQUIRE_EQ(results.Open(path), 0);
+    logistics.ApplyCooperativeVehicleResults(results);
+    results.Close();
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+
+    // The survivors are home, undeployed; the lost vehicle is gone; the one that stayed home is untouched.
+    REQUIRE_EQ(logistics.ForceVehicleList->Vehicles.size(), size_t{3});
+    CHECK(!harasser->Deployed);
+    CHECK_EQ(harasser->PilotIndex, 1);
+    CHECK_EQ(harasser->CurInternalStructure[0], 3);
+    CHECK_EQ(harasser->CurInternalStructure[4], 7);
+    CHECK_EQ(harasser->CurArmorPoints[0], 10);
+    CHECK_EQ(harasser->CurArmorPoints[4], 14);
+    CHECK(std::ranges::find(logistics.ForceVehicleList->Vehicles, saracen) == logistics.ForceVehicleList->Vehicles.end());
+    CHECK(!swiftwind->Deployed);
+    CHECK_EQ(swiftwind->PilotIndex, -1);
+    CHECK_EQ(manticore->PilotIndex, 0);
+
+    // The lost vehicle's pilot left the assigned list for the roster; the others stayed assigned.
+    REQUIRE_EQ(logistics.AssignedWarriorList->Warriors.size(), size_t{2});
+    CHECK_EQ(logistics.AssignedWarriorList->Warriors[0]->Callsign, std::string("ALPHA"));
+    CHECK_EQ(logistics.AssignedWarriorList->Warriors[1]->Callsign, std::string("BRAVO"));
+    REQUIRE_EQ(logistics.WarriorList->Warriors.size(), size_t{1});
+    CHECK_EQ(logistics.WarriorList->Warriors[0]->Callsign, std::string("CHARLIE"));
+    CHECK(!logistics.WarriorList->Warriors[0]->Assigned);
+}
+
+TEST_CASE("vehicle pilots: a vehicle leaving the force gives its pilot back to the roster and the others close up")
+{
+    MCTestContextScope context;
+    context.Context().SetMultiPlayer(std::make_shared<MCMultiPlayer>());
+    context.Context().MultiPlayer()->CooperativeCampaign = true;
+    LogisticsScope scope;
+    MCLogistics& logistics = scope.Logistics;
+    logistics.AssignedWarriorList->Warriors.push_back(Warrior(0, "ALPHA", 1, true));
+    logistics.AssignedWarriorList->Warriors.push_back(Warrior(1, "BRAVO", 2, true));
+    logistics.AssignedWarriorList->Warriors.push_back(Warrior(2, "CHARLIE", 3, true));
+
+    auto first = Vehicle(30.0f, true);
+    first->Chassis = 412;
+    first->PilotIndex = 0;
+    auto second = Vehicle(30.0f, true);
+    second->Chassis = 503;
+    second->PilotIndex = 2;
+    auto mech = Mech(0, 50.0f, true);
+    mech->PilotIndex = 1;
+    logistics.ForceVehicleList->Vehicles.push_back(first);
+    logistics.ForceVehicleList->Vehicles.push_back(second);
+    logistics.ForceMechList->Mechs.push_back(mech);
+
+    CHECK(logistics.ReleaseVehiclePilot(0));
+    CHECK_EQ(first->PilotIndex, -1);
+    CHECK_EQ(logistics.AssignedWarriorList->Warriors.size(), size_t{2});
+    REQUIRE_EQ(logistics.WarriorList->Warriors.size(), size_t{1});
+    CHECK_EQ(logistics.WarriorList->Warriors[0]->Callsign, std::string("ALPHA"));
+    CHECK(!logistics.WarriorList->Warriors[0]->Assigned);
+    // The mech's and the other vehicle's pilots moved up by one.
+    CHECK_EQ(mech->PilotIndex, 0);
+    CHECK_EQ(second->PilotIndex, 1);
+    CHECK_EQ(logistics.AssignedWarriorList->Warriors[0]->Callsign, std::string("BRAVO"));
+    CHECK_EQ(logistics.AssignedWarriorList->Warriors[1]->Callsign, std::string("CHARLIE"));
+
+    // A vehicle with no pilot, or no such vehicle, has nothing to give back.
+    CHECK(logistics.ReleaseVehiclePilot(0));
+    CHECK(!logistics.ReleaseVehiclePilot(9));
+}
+
 TEST_CASE("logistics: an inventory's lookups stop at the copies it holds (OB-091)")
 {
     MCInventoryList list;
@@ -407,6 +767,30 @@ TEST_CASE("logistics: deploy and remove force messages pack and unpack")
     CHECK_EQ(vehicleBack.PilotNameIndex, 0xff);
     CHECK_EQ(vehicleBack.Items.size(), 44u);
 
+    MCDeployForce campaignMech;
+    campaignMech.IsMech = true;
+    campaignMech.ClanSide = true;
+    campaignMech.Lance = 2;
+    campaignMech.Slot = 3;
+    campaignMech.CampaignUnit = true;
+    campaignMech.CampaignUnitIndex = 0x1234;
+    const std::vector<uint8_t> campaignBytes = PackDeployForce(campaignMech);
+    REQUIRE_EQ(campaignBytes.size(), 0xdu);
+    CHECK_EQ(campaignBytes[8], 1 | 2 | (2 << 4) | (3 << 6));
+    CHECK_EQ(campaignBytes[9], 0x34);
+    CHECK_EQ(campaignBytes[10], 0x12);
+    CHECK_EQ(campaignBytes[11], 0xc7);
+    CHECK_EQ(campaignBytes[12], 0);
+    REQUIRE(UnpackDeployForce(campaignBytes).has_value());
+    const MCDeployForce campaignMechBack = *UnpackDeployForce(campaignBytes);
+    CHECK(campaignMechBack.CampaignUnit);
+    CHECK(campaignMechBack.IsMech);
+    CHECK(campaignMechBack.ClanSide);
+    CHECK_EQ(campaignMechBack.CampaignUnitIndex, 0x1234);
+    CHECK_EQ(campaignMechBack.Lance, 2);
+    CHECK_EQ(campaignMechBack.Slot, 3);
+    CHECK(campaignMechBack.Items.empty());
+
     const std::vector<uint8_t> remove = PackRemoveForce(2, 1);
     REQUIRE_EQ(remove.size(), 10u);
     CHECK_EQ(remove[0], 33);
@@ -465,4 +849,264 @@ TEST_CASE("logistics: a cheat code typed in full fires once, a wrong key starts 
     CheatsOn = cheats;
     ResourcePoints = points;
     LogCurCheatChar = 0;
+}
+
+TEST_CASE("co-op briefing: the map picture's baked drop-zone flags are painted over, the pins and terrain are not")
+{
+    constexpr int32_t width = 80;
+    constexpr int32_t height = 40;
+    constexpr uint8_t terrain = 100;
+    constexpr uint8_t pin = 120;
+    std::vector<uint8_t> picture(static_cast<size_t>(width * height), terrain);
+
+    // The flag sprite as the campaign pictures carry it: black outline, light grey fill, a gold star, text.
+    const std::array<std::string_view, 12> flag = {
+        "@@@@@@@@@@@@@@@@@@@@@@@@@@@",
+        "@############################@",
+        "@##@@@@@#####41112###61######@",
+        "@#@@@o@@@#####ee335#53ac#####@",
+        "@#@@*o*@@###8@4###8@@@4#####@",
+        "@#@o****oo@###4@d35###4@8####@",
+        "@#@@.**o@@@##ca115###ce######@",
+        "@#@@@@o@@@##7@3#####7@3#####@",
+        "@##@@@@@@####cb######ce######@",
+        "@###########35######35########@",
+        "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@",
+        "..............................."};
+    const auto paint = [&](int32_t left, int32_t top)
+    {
+        for (size_t row = 0; row < flag.size(); row++)
+        {
+            for (size_t column = 0; column < flag[row].size(); column++)
+            {
+                uint8_t index = terrain;
+
+                switch (flag[row][column])
+                {
+                    case '#': index = 27; break;
+                    case '@': index = 16; break;
+                    case '*': index = 163; break;
+                    case 'o': index = 170; break;
+                    case '.': index = terrain; break;
+                    case 'e': index = 202; break;
+                    default: index = 23; break;
+                }
+
+                picture[static_cast<size_t>((top + static_cast<int32_t>(row)) * width + left +
+                                            static_cast<int32_t>(column))] = index;
+            }
+        }
+    };
+
+    // A numbered pin (red, with a black outline) and a stretch of black coast, away from the flags.
+    for (int32_t y = 30; y < 36; y++)
+    {
+        for (int32_t x = 60; x < 66; x++)
+        {
+            picture[static_cast<size_t>(y * width + x)] = (x == 60 || y == 30) ? 16 : pin;
+        }
+    }
+    for (int32_t x = 5; x < 40; x++)
+    {
+        picture[static_cast<size_t>(35 * width + x)] = 16;
+    }
+
+    const std::vector<uint8_t> before = picture;
+
+    // No flag, nothing changes.
+    CHECK_EQ(MCLogPort::ClearBakedDropFlags(picture, width, height), 0);
+    CHECK(picture == before);
+
+    paint(4, 4);
+    CHECK_EQ(MCLogPort::ClearBakedDropFlags(picture, width, height), 1);
+
+    // The flag is gone into the terrain; the pin and the coast stay as they were.
+    for (int32_t y = 0; y < height; y++)
+    {
+        for (int32_t x = 0; x < width; x++)
+        {
+            MCTest::Scope scope(std::format("pixel {} {}", x, y));
+            CHECK_EQ(picture[static_cast<size_t>(y * width + x)], before[static_cast<size_t>(y * width + x)]);
+        }
+    }
+
+    // Two flags (the later missions have up to three) are both painted over.
+    paint(4, 4);
+    paint(40, 14);
+    CHECK_EQ(MCLogPort::ClearBakedDropFlags(picture, width, height), 2);
+    CHECK(picture == before);
+
+    // A small patch of fill is not a flag.
+    for (int32_t i = 0; i < 6; i++)
+    {
+        picture[static_cast<size_t>(8 * width + 50 + i)] = 27;
+    }
+    const std::vector<uint8_t> patch = picture;
+    CHECK_EQ(MCLogPort::ClearBakedDropFlags(picture, width, height), 0);
+    CHECK(picture == patch);
+}
+
+/// <summary>
+/// A unit with no pilot has a negative pilot index (-1, or -8 for a salvaged mech as the mission results write it), and
+/// the pilot list reads a negative index as its first pilot (MCLogWarriorList::Position, "a negative one the first").
+/// The results' release of mechs whose pilot ejected or died read a pilotless force mech's "pilot" so: with the first
+/// assigned pilot ejected, the pilotless mech went to the reserve in place of that pilot's own (code
+/// review). In a co-op campaign the release now passes a pilotless mech over; single player keeps the original.
+/// </summary>
+TEST_CASE("co-op logistics: the results' release passes over a force mech with no pilot")
+{
+    LogisticsScope scope;
+    MCLogistics& logistics = scope.Logistics;
+    logistics.AssignedWarriorList->AddWarrior(Warrior(0, "Gunman", 1, true), false);
+    logistics.AssignedWarriorList->AddWarrior(Warrior(3, "Hunter", 2, true), true);
+    REQUIRE(Callsigns(*logistics.AssignedWarriorList) == (std::vector<std::string>{"Gunman", "Hunter"}));
+
+    // What the list does with a negative index: the reason the release must not ask it.
+    std::shared_ptr<MCLogWarrior> pilot;
+    CHECK_EQ(logistics.AssignedWarriorList->GetWarriorInfo(-1, pilot), 0);
+    REQUIRE(pilot != nullptr);
+    CHECK_EQ(pilot->Callsign, std::string("Gunman"));
+    pilot.reset();
+    CHECK_EQ(logistics.AssignedWarriorList->GetWarriorInfo(-8, pilot), 0);
+    REQUIRE(pilot != nullptr);
+    CHECK_EQ(pilot->Callsign, std::string("Gunman"));
+    // Past the end is nothing, as the callers expect of every index that names no pilot.
+    CHECK_EQ(logistics.AssignedWarriorList->GetWarriorInfo(2, pilot), -1);
+    CHECK(pilot == nullptr);
+
+    // The rule: co-op passes over every negative index; a real pilot is read as before; single player is unchanged.
+    static_assert(MCResultsReleaseSkipsMech(true, -1));
+    static_assert(MCResultsReleaseSkipsMech(true, -8));
+    static_assert(MCResultsReleaseSkipsMech(true, -2));
+    static_assert(!MCResultsReleaseSkipsMech(true, 0));
+    static_assert(!MCResultsReleaseSkipsMech(true, 5));
+    static_assert(!MCResultsReleaseSkipsMech(false, -1));
+    static_assert(!MCResultsReleaseSkipsMech(false, 0));
+    CHECK(MCResultsReleaseSkipsMech(true, -1));
+}
+
+namespace
+{
+    /// <summary>A logistics with every drop slot empty, in a co-op campaign or not.</summary>
+    void EmptyDropSlots(MCLogistics& logistics)
+    {
+        for (auto& lance : logistics.DeploySlots)
+        {
+            for (auto& slot : lance)
+            {
+                slot.Unit = -1;
+                slot.Vehicle = -1;
+            }
+        }
+    }
+}
+
+/// <summary>
+/// A mech the host sells on the purchase screen is dragged out of the reserve first, which puts it in the force list for
+/// the drag (MCMechInventoryBlock: Assigned, ReorderMechs); in a co-op campaign that list is sorted by company id, so it
+/// lands between the deployed mechs, and the drop slots follow their units. The sale took it out by its index and then
+/// reordered, and ReorderMechs remembered each slot's unit from indices one too high behind it: a slot named the next
+/// mech, and the last slot an index past the end (code review). RemoveSoldMech sends it back to the
+/// reserve first, while every index is right.
+/// </summary>
+TEST_CASE("co-op logistics: selling a mech dragged out of the reserve leaves the drop slots on their units")
+{
+    MCTestContextScope context;
+    context.Context().SetMultiPlayer(std::make_shared<MCMultiPlayer>());
+    context.Context().MultiPlayer()->CooperativeCampaign = true;
+    LogisticsScope scope;
+    MCLogistics& logistics = scope.Logistics;
+    EmptyDropSlots(logistics);
+
+    auto company = [](uint32_t id, bool assigned)
+    {
+        auto mech = Mech(0, 50.0f, assigned);
+        mech->CooperativeMechID = id;
+        return mech;
+    };
+    const std::shared_ptr<MCLogMech> a = company(5, true);
+    const std::shared_ptr<MCLogMech> b = company(9, true);
+    const std::shared_ptr<MCLogMech> c = company(11, true);
+    const std::shared_ptr<MCLogMech> sold = company(7, false);
+    const std::shared_ptr<MCLogMech> reserve = company(8, false);
+    logistics.ForceMechList->Mechs = {a, b, c};
+    logistics.MechList->Mechs = {sold, reserve};
+    logistics.DeploySlots[0][0].Unit = 0;
+    logistics.DeploySlots[0][1].Unit = 1;
+    logistics.DeploySlots[0][2].Unit = 2;
+
+    // The drag: the reserve mech joins the force, sorted in by its id; the slots follow their units.
+    sold->Assigned = true;
+    logistics.ReorderMechs();
+    REQUIRE_EQ(logistics.ForceMechList->GetMechIndex(sold), 1);
+    CHECK_EQ(logistics.DeploySlots[0][0].Unit, 0);
+    CHECK_EQ(logistics.DeploySlots[0][1].Unit, 2);
+    CHECK_EQ(logistics.DeploySlots[0][2].Unit, 3);
+
+    // The sale, as OnSellConfirmed does it.
+    logistics.RemoveSoldMech(sold);
+
+    // The mech is gone from the company, the other reserve mech stays, and a, b, c hold their slots at 0, 1, 2.
+    CHECK_EQ(logistics.ForceMechList->GetMechCount(), 3);
+    CHECK_EQ(logistics.ForceMechList->GetMechIndex(sold), -1);
+    CHECK_EQ(logistics.MechList->GetMechIndex(sold), -1);
+    CHECK_EQ(logistics.MechList->GetMechCount(), 1);
+    CHECK_EQ(logistics.MechList->GetMechIndex(reserve), 0);
+    CHECK_EQ(logistics.DeploySlots[0][0].Unit, logistics.ForceMechList->GetMechIndex(a));
+    CHECK_EQ(logistics.DeploySlots[0][1].Unit, logistics.ForceMechList->GetMechIndex(b));
+    CHECK_EQ(logistics.DeploySlots[0][2].Unit, logistics.ForceMechList->GetMechIndex(c));
+    CHECK_EQ(logistics.DeploySlots[0][1].Unit, 1);
+    CHECK_EQ(logistics.DeploySlots[0][2].Unit, 2);
+}
+
+TEST_CASE("logistics: selling a mech dragged out of the reserve takes it out of the force in single player as before")
+{
+    LogisticsScope scope;
+    MCLogistics& logistics = scope.Logistics;
+    EmptyDropSlots(logistics);
+    const std::shared_ptr<MCLogMech> kept = Mech(0, 50.0f, true);
+    const std::shared_ptr<MCLogMech> sold = Mech(0, 60.0f, false);
+    logistics.ForceMechList->Mechs = {kept};
+    logistics.MechList->Mechs = {sold};
+
+    sold->Assigned = true;
+    logistics.ReorderMechs();
+    REQUIRE(logistics.ForceMechList->GetMechIndex(sold) >= 0);
+    logistics.RemoveSoldMech(sold);
+
+    CHECK_EQ(logistics.ForceMechList->GetMechCount(), 1);
+    CHECK_EQ(logistics.ForceMechList->GetMechIndex(kept), 0);
+    CHECK_EQ(logistics.ForceMechList->GetMechIndex(sold), -1);
+    CHECK_EQ(logistics.MechList->GetMechCount(), 0);
+}
+
+/// <summary>
+/// The buy/sell box acts on what is true when OK is pressed, not when it opened (code review). In a
+/// co-op campaign a guest's refit or repair bill can land on the host while its box is open: a sale of more spare parts
+/// than are left drove the count below zero, and a purchase the wallet no longer covered took it below zero.
+/// </summary>
+TEST_CASE("co-op logistics: the buy/sell box goes by the stock and the wallet at OK")
+{
+    // A sale: never more than is in stock now.
+    static_assert(MCSaleQuantityInStock(2, 2) == 2);
+    static_assert(MCSaleQuantityInStock(1, 5) == 1);
+    static_assert(MCSaleQuantityInStock(2, 1) == 1);
+    static_assert(MCSaleQuantityInStock(2, 0) == 0);
+    static_assert(MCSaleQuantityInStock(3, -2) == 0);
+    static_assert(MCSaleQuantityInStock(0, 4) == 0);
+    static_assert(MCSaleQuantityInStock(-1, 4) == 0);
+
+    // A buy in a co-op campaign: the wallet must cover it at OK (types 0, 2, 4, 6 buy).
+    static_assert(MCPurchaseStillCovered(true, 4, 500, 2, 1000));
+    static_assert(!MCPurchaseStillCovered(true, 4, 500, 2, 999));
+    static_assert(!MCPurchaseStillCovered(true, 0, 12000, 1, 11999));
+    static_assert(MCPurchaseStillCovered(true, 2, 3000, 1, 3000));
+    static_assert(MCPurchaseStillCovered(true, 6, 3000, 0, -50));
+    // A sale's cost is negative and always stands (types 1, 3, 5, 7 sell); so does everything outside a co-op campaign.
+    static_assert(MCPurchaseStillCovered(true, 5, -250, 3, -100));
+    static_assert(MCPurchaseStillCovered(true, 1, -9000, 1, 0));
+    static_assert(MCPurchaseStillCovered(false, 4, 500, 2, 999));
+    static_assert(MCPurchaseStillCovered(false, 0, 12000, 1, 0));
+    CHECK(MCSaleQuantityInStock(2, 0) == 0);
+    CHECK(!MCPurchaseStillCovered(true, 4, 500, 2, 999));
 }

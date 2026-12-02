@@ -49,6 +49,7 @@
 #include "sound/MCRadio.h"
 #include "sound/MCSoundSystem.h"
 #include "terrain/MCTerrain.h"
+#include "terrain/MCTacticalMap.h"
 #include "sprite/MCMechActor.h"
 #include "object/MCObjectTypeManager.h"
 #include "object/MCWeaponChunkDebug.h"
@@ -88,8 +89,16 @@ auto MCBattleMech::CalcAttackChance(std::shared_ptr<MCGameObject> target, int32_
 
     if (Pilot.lock() != nullptr)
     {
-        modifiers +=
-            RankVersusChassisCombatModifier[static_cast<int8_t>(Pilot.lock()->Rank)][static_cast<int8_t>(MechClass)];
+        // A co-op campaign's own mechs (commanders 0-2) use the campaign's harsher penalties for an untrained pilot;
+        // enemy mechs and every other mode keep the original table.
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        const bool campaignRules = multiplayer != nullptr && multiplayer->CooperativeCampaign && CommanderId >= 0 &&
+            CommanderId <= 2;
+        // The campaign's own mechs go by the campaign's weight classes (a 35 ton mech is light), the same ones the
+        // Logistics gauge and the pilot-crewed vehicles use; every other mech keeps the class it was given on load.
+        const int32_t weightClass = campaignRules ? WeightClassOfTonnage(GetTonnage()) : static_cast<int32_t>(MechClass);
+        modifiers += PilotChassisModifier(static_cast<int8_t>(Pilot.lock()->Rank), static_cast<int8_t>(weightClass),
+                                          campaignRules);
     }
 
     return MCMover::CalcAttackChance(target, aimLocation, targetTime, weaponIndex, modifiers, range, targetPoint);
@@ -184,7 +193,16 @@ auto MCBattleMech::HitInventoryItem(int32_t itemIndex, int setupOnly) -> int
     // Port fix: Health is unsigned here (the original's was a signed byte). A component already at 0 that was hit
     // again (a second critical on the same space, then its limb being blown off) wrapped to 255 and no longer read
     // as damaged or destroyed, so the payload list showed it in its normal colour. It stays at 0.
-    if (item.Health > 0)
+    //
+    // Port fix (code review): in the original that second hit took the health below 0, so neither
+    // the "disabled" nor the "destroyed" branch below ran again. With the health held at 0 both ran on every further
+    // hit: a destroyed ammunition bin exploded again and the pilot took 2 more wounds each time (the bin is empty, so
+    // nothing else). A guest replays the host's critical hits after it has already destroyed the location, so its
+    // copy's pilot died while the host's lived (the Mad Cat A of 2026-11-19). The branches run only on the hit that
+    // changes the component.
+    const bool wasIntact = item.Health > 0;
+
+    if (wasIntact)
     {
         item.Health--;
     }
@@ -235,7 +253,7 @@ auto MCBattleMech::HitInventoryItem(int32_t itemIndex, int setupOnly) -> int
 
     const auto disableLevel = static_cast<int8_t>(component.DisableLevel);
 
-    if (GetInventoryDamage(itemIndex) == disableLevel)
+    if (wasIntact && GetInventoryDamage(itemIndex) == disableLevel)
     {
         // Disabled: the component stops working; smoke from the hot spot above the weapons it sits nearest.
         int32_t smokeSpot = 1;
@@ -334,7 +352,7 @@ auto MCBattleMech::HitInventoryItem(int32_t itemIndex, int setupOnly) -> int
         }
     }
 
-    if (Inventory[itemIndex].Health == 0)
+    if (wasIntact && Inventory[itemIndex].Health == 0)
     {
         // Destroyed: the cockpit hurts the pilot, a leg actuator trips the mech, ammunition explodes.
         switch (component.Form)
@@ -536,7 +554,74 @@ auto MCBattleMech::HandleCriticalHit(int32_t bodyLocation, int32_t criticalSpace
         return;
     }
 
-    HitInventoryItem(static_cast<int8_t>(BodyAt(bodyLocation).CriticalSpaces[criticalSpace].InventoryID), 0);
+    MCCriticalSpace& space = BodyAt(bodyLocation).CriticalSpaces[criticalSpace];
+    // The host sets this when creating a critical-hit chunk. Mark it on peers too, or result profiles replay the
+    // component damage but serialize the slot as intact; salvaged mechs then gain equipment in the guests' mechbay.
+    space.Hit = 1;
+    HitInventoryItem(static_cast<int8_t>(space.InventoryID), 0);
+}
+
+auto MCBattleMech::DestroyCockpitForTesting() -> bool
+{
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    if (multiplayer == nullptr || !multiplayer->CooperativeCampaign || GetPilot() == nullptr ||
+        IsDisabled() != 0 || Cockpit >= Inventory.size() || BodyAt(MechHead).DamageState == 2 ||
+        Inventory[Cockpit].Health == 0)
+    {
+        return false;
+    }
+
+    const auto& criticalSpaces = BodyAt(MechHead).CriticalSpaces;
+    const auto cockpitSpace = std::ranges::find_if(criticalSpaces, [&](const MCCriticalSpace& space)
+                                                   { return space.InventoryID == Cockpit; });
+    if (cockpitSpace == criticalSpaces.end())
+    {
+        return false;
+    }
+
+    const int32_t criticalIndex = static_cast<int32_t>(cockpitSpace - criticalSpaces.begin());
+    if (criticalIndex >= 15)
+    {
+        return false;
+    }
+
+    while (Inventory[Cockpit].Health > 0)
+    {
+        HandleCriticalHit(MechHead, criticalIndex);
+        // Match CalcCriticalHit's multiplayer path so peers apply the same cockpit damage and pilot death.
+        AddCriticalHitChunk(0, MechHead, criticalIndex);
+    }
+
+    return true;
+}
+
+auto MCBattleMech::DestroySensorAsSalvage() -> bool
+{
+    if (Sensor >= Inventory.size() || Inventory[Sensor].Health == 0)
+    {
+        return false;
+    }
+
+    // The slots first: a result profile is written from them (see HandleCriticalHit), and a slot left intact would
+    // hand the sensor back in the mech bay.
+    for (MCBodyLocation& location : Body)
+    {
+        for (MCCriticalSpace& space : location.CriticalSpaces)
+        {
+            if (space.InventoryID == Sensor)
+            {
+                space.Hit = 1;
+            }
+        }
+    }
+
+    // Set up only: no sound, sparks or smoke for a hit nobody made.
+    while (Inventory[Sensor].Health > 0)
+    {
+        HitInventoryItem(Sensor, 1);
+    }
+
+    return true;
 }
 
 auto MCBattleMech::InjureBodyLocation(int32_t bodyLocation, float damage) -> int
@@ -1003,7 +1088,8 @@ namespace
 
             if (mech.DistanceFrom(enemyPosition) < Scenario()->MaxVisualRange)
             {
-                Terrain()->MarkRadiusSeen(mech.Position, mech.Frame.J, 360.0f, Scenario()->FireVisualRange, seenBy);
+                Terrain()->MarkRadiusSeen(mech.Position, mech.Frame.J, 360.0f, Scenario()->FireVisualRange, seenBy,
+                                          mech.PartId);
                 return;
             }
         }

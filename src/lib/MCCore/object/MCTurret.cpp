@@ -13,6 +13,7 @@
 #include "lib/MCFatal.h"
 #include "lib/MCVector2D.h"
 #include "lib/MCDice.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCMissionGlobals.h"
 #include "main/MCGameStrings.h"
 #include "mission/MCScenario.h"
@@ -694,16 +695,69 @@ auto MCTurret::AddWeaponFireChunks(int32_t which, std::span<const uint32_t> pack
     return static_cast<int32_t>(WeaponFireChunks[which].size());
 }
 
+auto MCTurret::AddCampaignWeaponFireChunks(int32_t which, std::span<const uint64_t> packedChunks) -> int32_t
+{
+    for (const uint64_t packed : packedChunks)
+    {
+        WeaponFireChunks[which].push_back(packed);
+        MCWeaponFireChunk chunk;
+        chunk.Init();
+        chunk.Data = packed;
+        chunk.Unpack(*this);
+    }
+    return static_cast<int32_t>(WeaponFireChunks[which].size());
+}
+
 auto MCTurret::GrabWeaponFireChunks(int32_t which, std::span<uint32_t> packedChunks) -> int32_t
 {
-    const std::vector<uint32_t>& chunks = WeaponFireChunks[which];
+    const std::vector<uint64_t>& chunks = WeaponFireChunks[which];
+    const size_t numGrabbed = std::min(chunks.size(), packedChunks.size());
+    for (size_t i = 0; i < numGrabbed; ++i)
+    {
+        packedChunks[i] = static_cast<uint32_t>(chunks[i]);
+    }
+    return static_cast<int32_t>(numGrabbed);
+}
+
+auto MCTurret::GrabCampaignWeaponFireChunks(int32_t which, std::span<uint64_t> packedChunks) -> int32_t
+{
+    std::vector<uint64_t>& chunks = WeaponFireChunks[which];
     const size_t numGrabbed = std::min(chunks.size(), packedChunks.size());
     std::copy_n(chunks.begin(), numGrabbed, packedChunks.begin());
+    chunks.erase(chunks.begin(), chunks.begin() + static_cast<ptrdiff_t>(numGrabbed));
     return static_cast<int32_t>(numGrabbed);
 }
 
 auto MCTurret::UpdateWeaponFireChunks(int32_t which) -> int32_t
 {
+    // Diagnostic (co-op guest): a replayed shot whose target this machine has far out of the weapon's range (see
+    // MCTurretShotIsFar): which turret, what the host named as the target, and where this machine has both.
+    const auto logFarShot = [this](const MCWeaponFireChunk& chunk, const MCGameObject* target, MCVector3D at)
+    {
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+
+        if (multiplayer == nullptr || !multiplayer->CooperativeCampaign)
+        {
+            return;
+        }
+
+        const float maxRange = MasterComponentList[TypeAs<MCTurretType>().WeaponType].WeaponRange[3];
+        const auto distance = static_cast<float>(DistanceFrom(at));
+
+        if (!MCTurretShotIsFar(distance, maxRange))
+        {
+            return;
+        }
+
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP_TURRET_SHOT;event=far;t={:.1f};turret={};turretAt=({:.0f},{:.0f});targetType={};targetId={};"
+            "targetPart={};targetClass={};targetAt=({:.0f},{:.0f});dist={:.0f};maxRange={:.0f};hit={}",
+            ScenarioTime, PartId, Position.X, Position.Y, static_cast<int32_t>(chunk.TargetType), chunk.TargetId,
+            target != nullptr ? target->PartId : -1,
+            target != nullptr ? static_cast<int32_t>(target->ObjectClass) : -1, at.X, at.Y, distance, maxRange,
+            static_cast<int32_t>(chunk.Hit)));
+    };
+
     // Replays the weapon fire the server sent.
     for (size_t i = 0; i < WeaponFireChunks[which].size(); i++)
     {
@@ -751,6 +805,7 @@ auto MCTurret::UpdateWeaponFireChunks(int32_t which) -> int32_t
                     continue;
                 }
 
+                logFarShot(chunk, gameTarget.get(), gameTarget->GetPosition());
                 HandleWeaponFire(0, gameTarget, std::nullopt, chunk.Hit, ChunkEntryAngles[chunk.EntryAngle],
                                  chunk.NumMissiles, chunk.NumMissilesPastAms, chunk.NumAntiMissileShots,
                                  chunk.HitLocation);
@@ -766,6 +821,7 @@ auto MCTurret::UpdateWeaponFireChunks(int32_t which) -> int32_t
                 point.Y =
                     (halfSide - static_cast<float>(chunk.TargetCell[0]) * MetersPerCell()) - MetersPerCell() * 0.5f;
                 point.Z = 0.0f;
+                logFarShot(chunk, nullptr, point);
                 HandleWeaponFire(0, nullptr, point, chunk.Hit, 0.0f, 0, 0, 0, 0);
                 break;
             }
@@ -969,19 +1025,38 @@ auto MCTurret::FireWeapon(std::shared_ptr<MCGameObject> target) -> void
             shot.Init(SharedAs<MCGameObject>(), type.WeaponType, weapon.Damage, -1, entryAngle);
             std::shared_ptr<MCGameObject> fx = CreateWeaponFX(weapon);
             MCVector3D landing(25.0f, 25.0f, 0.0f);
+            const auto scatterAtTarget = [&]
+            {
+                landing = ScatterPoint(25.0f, 0);
+                const MCVector3D targetPosition = target->GetPosition();
+                landing.X += targetPosition.X;
+                landing.Y += targetPosition.Y;
+                landing.Z += targetPosition.Z;
+            };
 
             // Original behaviour (OB-012): the chunk goes out before the point is scattered and moved to the target,
-            // so other players see the shot land at (25, 25, 0).
+            // so other players see the shot land at (25, 25, 0), the middle of the map. Port (co-op campaign): the
+            // point is worked out first, so a guest sees a turret's missed laser or shell land by its target and not
+            // fly across the map (guest log of 2026-11-16: 28 lines MCMP_TURRET_SHOT;event=far;...;targetType=3;...;
+            // targetAt=(21,21);...;hit=0). A multiplayer match keeps the original's order.
+            const bool sendWhereItLands = MCTurretMissSentWhereItLands(
+                MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign);
+
+            if (sendWhereItLands)
+            {
+                scatterAtTarget();
+            }
+
             if (MultiPlayer() != nullptr && MultiPlayer()->IsServer != 0)
             {
                 SendFireChunk(*this, nullptr, *target, landing, 0, 0.0f, 0, 0, 0, 0);
             }
 
-            landing = ScatterPoint(25.0f, 0);
-            const MCVector3D targetPosition = target->GetPosition();
-            landing.X += targetPosition.X;
-            landing.Y += targetPosition.Y;
-            landing.Z += targetPosition.Z;
+            if (!sendWhereItLands)
+            {
+                scatterAtTarget();
+            }
+
             LaunchWeaponFX(*this, std::move(fx), nullptr, landing, shot, 0);
         }
     }

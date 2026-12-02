@@ -302,6 +302,7 @@ auto MCSplashScreen::Init(MCFitIniFile& screenFile) -> int32_t
         AddChild(element);
     }
 
+    GreyButtonsWithoutGreyArt();
     ScreenWindow()->AddChild(weak_from_this());
     ShowGuiWindow(false);
     return 0;

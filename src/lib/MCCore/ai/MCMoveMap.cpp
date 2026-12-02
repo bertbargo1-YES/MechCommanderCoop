@@ -5,7 +5,10 @@
 #include "lib/MCFile.h"
 #include "lib/MCPriorityQueue.h"
 #include "mission/MCScenario.h"
+#include "network/MCMultiPlayer.h"
 #include "object/MCBigGameObject.h"
+#include "object/MCForces.h"
+#include "object/MCTeam.h"
 #include "object/MCGroundVehicle.h"
 #include "object/MCGroundVehicleType.h"
 #include "object/MCGroundVehicleGameSystem.h"
@@ -47,10 +50,52 @@ namespace
         return c + r * 1000;
     }
 
-    /// <summary>The known-mine bits of a tile's overlay for a side (Inner Sphere -1: bits 25-26, Clan: 27-28).</summary>
+    /// <summary>The known-mine bits of a tile's overlay for a side (alignment -1, the Clan: bits 25-26; the others:
+    /// 27-28).</summary>
     uint32_t KnownMines(const MCMapTile& tile, int32_t alignment)
     {
         return (tile.Overlay >> (alignment == -1 ? 25 : 27)) & 3;
+    }
+
+    /// <summary>The found mines a mover's route planning reads (<see cref="MCMineKnowledgeFor"/>).</summary>
+    struct MineSight
+    {
+        /// <summary>Its side's counts in the tiles' overlay (the original's rule); else its lance's.</summary>
+        bool SideWide = true;
+        /// <summary>Its lance's counts when not <see cref="SideWide"/> (null: the lance has hit no mine).</summary>
+        const MCLanceMineKnowledge::TileCounts* Lance = nullptr;
+        int32_t Alignment = 0;
+
+        /// <summary>The count (0 to 3) the mover has of a tile.</summary>
+        uint32_t Known(const MCMapTile& tile, int32_t tileR, int32_t tileC) const
+        {
+            return SideWide ? KnownMines(tile, Alignment) : MCLanceMineKnowledge::Known(Lance, tileR, tileC);
+        }
+    };
+
+    /// <summary>What <paramref name="movingObject"/> reads of the mines found on <paramref name="map"/>.</summary>
+    MineSight MineSightOf(MCGameObject& movingObject, const MCScenarioMap& map)
+    {
+        MineSight sight;
+        sight.Alignment = movingObject.GetAlignment();
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+
+        if (multiplayer == nullptr || !multiplayer->CooperativeCampaign)
+        {
+            return sight;
+        }
+
+        // The players' side is the home team's alignment (the Inner Sphere's, 1; the Clan's is -1).
+        const std::shared_ptr<MCTeam> home = HomeTeam();
+        const bool onPlayersSide = home == nullptr || sight.Alignment == home->Alignment;
+
+        if (MCMineKnowledgeFor(true, onPlayersSide) == MCMineKnowledge::Lance)
+        {
+            sight.SideWide = false;
+            sight.Lance = map.LanceMines.Of(MCMineLanceOfPart(movingObject.PartId));
+        }
+
+        return sight;
     }
 }
 
@@ -302,6 +347,9 @@ auto MCMoveMap::SetUp(const MCPathSearch& search, const MCScenarioMap& map, int3
     const int32_t lockCost = MoveLevel << 3;
     const bool checkMines = !(movingObject != nullptr && movingObject->ObjectClass == MCObjectClass::GroundVehicle &&
                               static_cast<const MCGroundVehicle&>(*movingObject).MineSweeper != 0);
+    // Port (co-op): the enemy plans around the mines its own lance has found, not its side's (MCMineKnowledgeFor).
+    const MineSight mines = movingObject != nullptr ? MineSightOf(*movingObject, map) : MineSight{};
+    _SideWideMines = mines.SideWide;
 
     for (int32_t row = 0; row < Height; row++)
     {
@@ -334,7 +382,7 @@ auto MCMoveMap::SetUp(const MCPathSearch& search, const MCScenarioMap& map, int3
             if (checkMines)
             {
                 const int32_t alignment = movingObject->GetAlignment();
-                const uint32_t knownMines = KnownMines(tile, alignment);
+                const uint32_t knownMines = mines.Known(tile, tileR, tileC);
 
                 if (knownMines != 0)
                 {
@@ -344,10 +392,11 @@ auto MCMoveMap::SetUp(const MCPathSearch& search, const MCScenarioMap& map, int3
                     }
                 }
 
-                // The side's own mines draw it (so that a mine layer re-walks its fields).
+                // A tile whose mines (the ones that hurt this mover: bits 11-12 for alignment -1) are spent or have
+                // gone off draws the path. Port (co-op): an enemy lance is drawn only to the ones it knows of.
                 const uint32_t ownMines = (tile.Overlay >> (alignment == -1 ? 11 : 13)) & 3;
 
-                if (ownMines == 3 || ownMines == 1)
+                if ((ownMines == 3 || ownMines == 1) && (mines.SideWide || knownMines != 0))
                 {
                     for (int32_t cell = 0; cell < MapCellDim * MapCellDim; cell++)
                     {
@@ -439,6 +488,10 @@ auto MCMoveMap::SetUp(const MCPathSearch& search, const MCScenarioMap& map, int3
         AdjustBridgeWeights(OverlayLevel, -10000);
     }
 
+    // Port (co-op): the enemy plans around the mines its own lance has found, not its side's (MCMineKnowledgeFor).
+    const MineSight mines = MineSightOf(*search.MovingObject, map);
+    _SideWideMines = mines.SideWide;
+
     for (int32_t row = 0; row < Height; row++)
     {
         for (int32_t col = 0; col < Width; col++)
@@ -469,7 +522,7 @@ auto MCMoveMap::SetUp(const MCPathSearch& search, const MCScenarioMap& map, int3
                 }
             }
 
-            const uint32_t knownMines = KnownMines(tile, search.MovingObject->GetAlignment());
+            const uint32_t knownMines = mines.Known(tile, tileR, tileC);
 
             if (knownMines != 0)
             {
@@ -622,7 +675,8 @@ auto MCMoveMap::AdjacentCellOpen(const MCPathSearch& search, const MCScenarioMap
     const uint32_t mineBits = search.MovingObject->GetAlignment() == -1 ? 0x6000000u : 0x18000000u;
     Assert(map.OnMap(nextR, nextC), 0, " Map Tile out of bounds ");
 
-    if ((map.TileAt(nextR, nextC).Overlay & mineBits) != 0)
+    // Port (co-op): not for a mover that reads its lance's mines (this check reads the side's, and of another tile).
+    if (_SideWideMines && (map.TileAt(nextR, nextC).Overlay & mineBits) != 0)
     {
         return false;
     }

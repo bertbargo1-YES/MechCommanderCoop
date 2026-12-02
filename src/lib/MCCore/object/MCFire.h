@@ -1,5 +1,9 @@
 #pragma once
 
+#include <array>
+#include <cstdint>
+#include <cstring>
+
 #include "object/MCBigGameObject.h"
 
 class MCVfxAppearance;
@@ -117,6 +121,14 @@ public:
 
     /// <summary>The fire, or null (none, burnt out, or gone from the lists).</summary>
     std::shared_ptr<MCFire> Get() const;
+    /// <summary>Reads the weak reference representation without invoking the crashing weak_ptr lock path.</summary>
+    std::array<std::uintptr_t, 2> RawReferenceForDiagnostics() const
+    {
+        std::array<std::uintptr_t, 2> result{};
+        static_assert(sizeof(_Fire) == sizeof(result));
+        std::memcpy(result.data(), &_Fire, sizeof(_Fire));
+        return result;
+    }
     std::shared_ptr<MCFire> operator->() const { return Get(); }
     bool operator==(std::nullptr_t) const { return Get() == nullptr; }
 

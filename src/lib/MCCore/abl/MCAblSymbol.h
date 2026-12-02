@@ -271,6 +271,7 @@ enum class MCAblRoutineKey : int32_t
     GetStrikes = 198,            // getstrikes
     IsServer = 199,              // isserver
     AddStrikes = 200,            // addstrikes
+    GetVehicleId = 201,          // getvehicleid
     Count
 };
 

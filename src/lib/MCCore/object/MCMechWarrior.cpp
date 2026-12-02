@@ -7,6 +7,7 @@
 #include "lib/MCFile.h"
 #include "lib/MCFitIniFile.h"
 #include "lib/MCPacketFile.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCMissionGlobals.h"
 #include "network/MCMultiPlayer.h"
 #include "object/MCForces.h"
@@ -233,9 +234,16 @@ auto MCMechWarrior::RadioMessage(int32_t messageId, int propogateIfMultiplayer) 
 
     if (UnderHomeCommand() == 0)
     {
-        if (MultiPlayer() != nullptr && MultiPlayer()->IsServer != 0 && propogateIfMultiplayer != 0)
+        // Co-op campaign: only a player's mover (commanders 0-2) has its radio played on the peers
+        // (MCMover::UpdateRadioChunks); an enemy's or a script's would be queued, sent and never played. An enemy pilot
+        // called this on every hit ("under attack": 33 entries for one Uller in run R), which also hid a
+        // packet-validation bug.
+        if (const auto mover = std::static_pointer_cast<MCMover>(LockObject(Vehicle));
+            MultiPlayer() != nullptr && MultiPlayer()->IsServer != 0 && propogateIfMultiplayer != 0 &&
+            mover != nullptr &&
+            (!MultiPlayer()->CooperativeCampaign || (mover->CommanderId >= 0 && mover->CommanderId <= 2)))
         {
-            std::static_pointer_cast<MCMover>(LockObject(Vehicle))->AddRadioChunk(0, static_cast<uint8_t>(messageId));
+            mover->AddRadioChunk(0, static_cast<uint8_t>(messageId));
         }
 
         return;
@@ -396,6 +404,17 @@ auto MCMechWarrior::PeekQueuedTacOrder(MCTacticalOrder& tacOrder) const -> int32
 
 auto MCMechWarrior::ClearTacOrderQueue() -> void
 {
+    // Diagnostic (co-op): a player's queued waypoints thrown away unrun (a queued jump never happened, MIS0404,
+    // session of 2026-11-16, and the log could not say whether the queue was cleared, refused or never reached).
+    if (!QueuedOrders.Empty() && MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign &&
+        MultiPlayer()->InMission)
+    {
+        const auto mover = LockObject(Vehicle);
+        LogCooperativeCampaignDiagnostic(std::format("MCMP_ORDER;event=queue-cleared;t={:.1f};part={};left={}",
+                                                      ScenarioTime, mover != nullptr ? mover->PartId : -1,
+                                                      QueuedOrders.Size()));
+    }
+
     QueuedOrders.Clear();
     TacOrderQueueExecuting = false;
 }
@@ -410,6 +429,15 @@ auto MCMechWarrior::ExecuteTacOrderQueue() -> void
 
         if (RemoveQueuedTacOrder(order) == 0)
         {
+            if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign && MultiPlayer()->InMission)
+            {
+                const auto mover = LockObject(Vehicle);
+                LogCooperativeCampaignDiagnostic(std::format(
+                    "MCMP_ORDER;event=queue-start;t={:.1f};part={};code={};point=({:.0f},{:.0f});left={}", ScenarioTime,
+                    mover != nullptr ? mover->PartId : -1, static_cast<int32_t>(order.Code), order.GetWayPoint(0).X,
+                    order.GetWayPoint(0).Y, QueuedOrders.Size()));
+            }
+
             SetPlayerTacOrder(order, 1);
         }
 
@@ -517,6 +545,28 @@ auto MCMechWarrior::CheckSkill(int32_t skillId, float factor) -> int32_t
     return margin;
 }
 
+namespace
+{
+    /// <summary>
+    /// Port (co-op host): tells the guests that the pilot of a player's mech died. A guest's copy of a pilot takes no
+    /// wounds (they are the host's roll), and an ejection reaches it as one bit, so its pilot always came out alive
+    /// ("ejected") where the host's was dead (MIS0401, session of 2026-11-16).
+    /// </summary>
+    void ReportMechPilotDeath(const std::shared_ptr<MCMover>& mover, bool ejected)
+    {
+        const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+
+        if (multiplayer == nullptr || !multiplayer->CooperativeCampaign || !multiplayer->IsHost ||
+            !multiplayer->InMission || mover == nullptr || mover->ObjectClass != MCObjectClass::BattleMech ||
+            mover->CommanderId < 0 || mover->CommanderId > 2)
+        {
+            return;
+        }
+
+        multiplayer->SendCampaignMechPilotOutcome(mover->PartId, ejected);
+    }
+}
+
 auto MCMechWarrior::Injure(float numWounds, int checkEject) -> int
 {
     if (Status != 0)
@@ -561,8 +611,15 @@ auto MCMechWarrior::Injure(float numWounds, int checkEject) -> int
 
     if (static_cast<double>(Wounds) >= 6.0)
     {
+        // An ejection that ended in death has told the guests already (Eject).
+        const bool diedEjecting = Status == 4;
         RadioMessage(MCRadioMessageType::Death, 0);
         Status = 4;
+
+        if (!diedEjecting)
+        {
+            ReportMechPilotDeath(mover, false);
+        }
     }
 
     if (mover != nullptr)
@@ -607,6 +664,11 @@ auto MCMechWarrior::Eject() -> void
     }
 
     const auto mover = std::static_pointer_cast<MCMover>(LockObject(Vehicle));
+
+    if (Status == 4)
+    {
+        ReportMechPilotDeath(mover, true);
+    }
 
     if (mover != nullptr)
     {

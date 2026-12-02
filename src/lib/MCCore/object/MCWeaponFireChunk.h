@@ -63,5 +63,5 @@ public:
     /// <summary>The body location hit (-1 to 11; -1 after <see cref="Init"/>).</summary>
     int8_t HitLocation = 0;
     /// <summary>The packed chunk.</summary>
-    uint32_t Data = 0;
+    uint64_t Data = 0;
 };

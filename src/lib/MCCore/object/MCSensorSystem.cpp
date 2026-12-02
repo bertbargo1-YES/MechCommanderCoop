@@ -59,8 +59,12 @@ namespace
 //---------------------------------------------------------------------------
 
 MCSensorSystem::MCSensorSystem(int32_t id)
-    : Id(id), NextScanTime(static_cast<float>(NumSensorsMade * 0.1 + 0.25)), ScanFrequency(ContactUpdateFrequency)
+    : Id(id), NextScanTime(MCSensorFirstScanTime(id)), ScanFrequency(ContactUpdateFrequency)
 {
+    // Port fix: the first scan is staggered by the sensor's place in its own pool (its id), not by the count of every
+    // sensor the process has made. The original made its one pool of 65 once, so the two were the same; the port makes
+    // a pool for every mission, and the count put each later mission's first scans 6.5 s further off (46 to 52 s in the
+    // eighth mission of a sitting: "Sensors stopped working", session of 2026-11-19). The count is still kept.
     NumSensorsMade++;
 }
 

@@ -322,6 +322,115 @@ auto MCLogistics::SetUpMPPurchasing(std::string_view purchaseFile) -> void
     purchasing.Close();
 }
 
+auto MCLogistics::ApplyCampaignVehicleShop(std::string_view shopFile, bool preserveStock, int32_t savedStockVersion)
+    -> int32_t
+{
+    MCFitIniFile purchasing;
+
+    if (purchasing.Open(GamePath(MissionPath, shopFile, ".fit")) != 0)
+    {
+        SDL_Log("MCLogistics: campaign vehicle shop file %s not found; the shop keeps its own vehicles",
+                std::string(shopFile).c_str());
+        return -1;
+    }
+
+    const MCPurchaseHeader header = ReadPurchaseHeader(purchasing, false);
+
+    if (PurVehicleList == nullptr)
+    {
+        PurVehicleList = std::make_unique<MCPurVehicleList>();
+    }
+
+    std::vector<std::pair<std::string, int32_t>> savedStock;
+    if (preserveStock)
+    {
+        for (const auto& vehicle : PurVehicleList->Vehicles)
+        {
+            savedStock.emplace_back(vehicle->Data->FileName, vehicle->Data->NumAvailable);
+        }
+    }
+    PurVehicleList->Clear();
+    // The multiplayer shop files name their profiles without the "pv" prefix.
+    ReadPurchaseVehicles(purchasing, header.NumVehicles, *PurVehicleList, true);
+    purchasing.Close();
+
+    // The schedule below is the Gold campaign's: authored scenario indices (not numeric mission order; MIS0302 precedes
+    // MIS0301) of its 30 missions. The MCX expansion (Planet 1) has 12 missions in three operations of four, so it runs
+    // the same schedule with each Gold index scaled by 12/30 and rounded (the last vehicle, first sold in Gold's
+    // MIS0402, is first sold in MCX0301), and its trucks go on sale in the first mission of each of its operations.
+    // Both are starting points to be tuned by hand.
+    const bool expansion = CurPlanet != 0;
+    const auto scaled = [expansion](int32_t goldMission)
+    { return expansion ? static_cast<int32_t>(std::lround(static_cast<double>(goldMission) * 12.0 / 30.0)) : goldMission; };
+
+    struct VehicleUnlock
+    {
+        std::string_view Profile;
+        int32_t FirstMission;
+    };
+    static constexpr VehicleUnlock unlocks[] = {
+        {"pv20000", 0}, {"pv31900", 0}, {"pv20500", 0}, {"pv33800", 0},
+        {"pv32300", 0}, {"pv22900", 0}, {"pv22800", 0}, {"pv21900", 0},
+        {"pv20900", 3},
+        {"pv21700", 5}, {"pv21800", 5}, {"pv21400", 5}, {"pv20800", 5},
+        {"pv20100", 7}, {"pv33300", 7}, {"pv22100", 7}, {"pv33500", 7},
+        {"pv21000", 13}, {"pv33400", 13},
+        {"pv22000", 17}, {"pv21300", 17}, {"pv33700", 17}, {"pv33600", 19},
+    };
+    const auto special = [this, &scaled](std::string_view profile)
+    {
+        return (CurrentMission == scaled(1) && (MCIEquals(profile, "pv22000") || MCIEquals(profile, "pv20100") ||
+                                                MCIEquals(profile, "pv33500"))) ||
+               (CurrentMission == scaled(6) && (MCIEquals(profile, "pv22000") || MCIEquals(profile, "pv33700") ||
+                                                MCIEquals(profile, "pv21300") || MCIEquals(profile, "pv21000"))) ||
+               (CurrentMission == scaled(7) && (MCIEquals(profile, "pv21300") || MCIEquals(profile, "pv33700"))) ||
+               (CurrentMission == scaled(9) && (MCIEquals(profile, "pv22000") || MCIEquals(profile, "pv21000")));
+    };
+    // The refit truck (pv32300) and the ammo truck (pv33800) are sold only in the first mission of each operation (MIS0101,
+    // MIS0201, MIS0301, MIS0401 and MIS0501: scenarios 0, 6, 13, 18 and 24), one of each, and not at all in the others.
+    // They keep no schedule row of their own above; this decides them. The MCX operations start at its missions 0, 4, 8.
+    static constexpr int32_t goldTruckMissions[] = {0, 6, 13, 18, 24};
+    static constexpr int32_t mcxTruckMissions[] = {0, 4, 8};
+    const bool trucksForSale = expansion
+                                   ? std::ranges::find(mcxTruckMissions, CurrentMission) != std::end(mcxTruckMissions)
+                                   : std::ranges::find(goldTruckMissions, CurrentMission) != std::end(goldTruckMissions);
+    const auto isTruck = [](std::string_view profile)
+    { return MCIEquals(profile, "pv32300") || MCIEquals(profile, "pv33800"); };
+
+    for (const auto& vehicle : PurVehicleList->Vehicles)
+    {
+        const std::string& profile = vehicle->Data->FileName;
+        const auto rule = std::ranges::find_if(unlocks, [&](const auto& entry)
+                                               { return MCIEquals(entry.Profile, profile); });
+        const bool truck = isTruck(profile);
+        const bool permanent =
+            truck ? trucksForSale : (rule != std::end(unlocks) && CurrentMission >= scaled(rule->FirstMission));
+        const bool oneTime = special(profile);
+        const bool limited = truck || MCIEquals(profile, "pv21700") || MCIEquals(profile, "pv21000") ||
+                             MCIEquals(profile, "pv33600");
+        const int32_t regularLimit = limited ? 1 : 2;
+        const int32_t limit = (permanent ? regularLimit : 0) + (oneTime ? 1 : 0);
+        vehicle->Data->NumAvailable = limit;
+        const auto saved = std::ranges::find_if(savedStock, [&](const auto& entry)
+                                                { return MCIEquals(entry.first, profile); });
+        if (saved != savedStock.end() && saved->second >= 0)
+        {
+            if (savedStockVersion < 3)
+            {
+                const int32_t oldLimit = savedStockVersion < 2 ? 2 : regularLimit;
+                const int32_t bought = oldLimit - std::clamp(saved->second, 0, oldLimit);
+                vehicle->Data->NumAvailable = std::max(0, limit - bought);
+            }
+            else
+            {
+                vehicle->Data->NumAvailable = std::min(saved->second, limit);
+            }
+        }
+    }
+
+    return PurVehicleList->GetVehicleCount();
+}
+
 auto MCLogistics::SetUpPurchasing(MCPacketFile& file) -> void
 {
     MCFitIniFile purchasing;

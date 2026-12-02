@@ -2,6 +2,7 @@
 #include "mission/MCDifficultySettings.h"
 #include "logistics/MCPreferencesMenu.h"
 #include "mission/MCScenarioReading.h"
+#include "network/MCMultiPlayer.h"
 
 MCDifficultySettings DifficultySettings;
 
@@ -81,6 +82,13 @@ auto MCDifficultySettings::Salvage(int32_t normal, int32_t difficulty) const -> 
     }
 
     return normal;
+}
+
+auto DifficultyScalesCombat() -> bool
+{
+    const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+    return DifficultyScalesCombat(multiplayer != nullptr, multiplayer != nullptr && multiplayer->CooperativeCampaign,
+                                  multiplayer != nullptr && multiplayer->IsServer != 0);
 }
 
 auto ApplyDifficultySkill(float skill, int player) -> float

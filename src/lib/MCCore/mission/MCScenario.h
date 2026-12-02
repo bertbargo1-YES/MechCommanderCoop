@@ -178,6 +178,14 @@ public:
     bool MusicPending = false;
     /// <summary>The real time the scenario started (milliseconds; 0 until the start-up turns are over).</summary>
     uint32_t MissionStartTime = 0;
+    /// <summary>Moves the mission clock on by <paramref name="ms"/> (the time spent in a multiplayer pause).</summary>
+    void ShiftMissionClock(uint32_t ms)
+    {
+        if (MissionStartTime != 0)
+        {
+            MissionStartTime += ms;
+        }
+    }
     /// <summary>Seconds since <see cref="MissionStartTime"/>.</summary>
     float RunningTime = 0.0f;
     /// <summary>Tons of unused drop weight per bonus unit (<c>BonusTonnageDivisor</c>).</summary>

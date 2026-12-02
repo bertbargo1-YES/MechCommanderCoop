@@ -7,9 +7,12 @@
 #include "logistics/MCPurchaseScreen.h"
 #include "logistics/MCRepairScreen.h"
 #include "logistics/MCReusableDialog.h"
+#include "logistics/MCTicker.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCLogistics.h"
 #include "main/MCGameStrings.h"
 #include "mission/MCMission.h"
+#include "network/MCMultiPlayer.h"
 #include "object/MCMasterComponent.h"
 #include "vfx/MCAgShape.h"
 #include "vfx/MCVfxFunctions.h"
@@ -131,6 +134,24 @@ auto OpenPurchaseDialog(int32_t purchaseType, int32_t unitCost, int32_t maxQuant
                         std::string_view subtitle, MCOptionalRef<const MCGuiPort> picture,
                         std::function<void(int32_t result, int32_t quantity)> callback) -> void
 {
+    // Port (co-op, user decision 2026-12-01): only the host buys. A guest sees the markets, and a buy says so instead
+    // of opening the dialog (its confirmation used to send the host a request that lag could overtake).
+    if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        multiplayer != nullptr &&
+        CooperativeGuestBuyRefused(multiplayer->CooperativeCampaign, multiplayer->IsHost, purchaseType))
+    {
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCLogistics: guest buy refused before the dialog purchaseType={} item={} (only the host buys)",
+            purchaseType, title));
+
+        if (GlobalLog()->Ticker != nullptr)
+        {
+            GlobalLog()->Ticker->SetString("Only the host can buy. Ask the host to buy it for you.");
+        }
+
+        return;
+    }
+
     MCPurchaseDlg& dialog = *GlobalLog()->PurchaseDialog;
     dialog.Init(purchaseType, unitCost, maxQuantity, title, subtitle, picture);
     dialog.SetCallback(std::move(callback));
@@ -343,7 +364,7 @@ auto DrawTonnageBar(const MCPane& pane, int32_t xPos, int32_t fill) -> void
     VfxPixelWrite(pane, end + 1, 12, 0x10);
 }
 
-auto DrawInventoryList(MCInventoryList& inventory, MCLogPort& port) -> std::optional<std::string>
+auto DrawInventoryList(MCInventoryList& inventory, MCLogPort& port, int32_t* linesWritten) -> std::optional<std::string>
 {
     std::vector<int32_t> shortRange;
     std::vector<int32_t> mediumRange;
@@ -401,7 +422,108 @@ auto DrawInventoryList(MCInventoryList& inventory, MCLogPort& port) -> std::opti
         }
     }
 
+    if (linesWritten != nullptr)
+    {
+        *linesWritten = line;
+    }
+
     return last;
+}
+
+auto DrawVehiclePilotLine(MCLogPort& port, int32_t xPos, int32_t yPos, bool pilotRequired, bool unableToRepair)
+    -> void
+{
+    // Yellow for a vehicle that keeps its built-in crew (the green font is the loadout lines' own colour and did not
+    // stand out), red for one that needs a campaign pilot.
+    MCGuiFont& font = pilotRequired ? *RedFont : *YellowFont;
+    WriteText(font, port, xPos, yPos, pilotRequired ? "Pilot Required" : "No Pilot Required!");
+
+    // A refit or ammo truck, which nothing repairs: a red line beneath.
+    if (unableToRepair)
+    {
+        WriteText(*RedFont, port, xPos, yPos + font.Height() + 1, "UNABLE TO REPAIR!");
+    }
+}
+
+auto DrawBattleRatingGauge(MCLogPort& work, int32_t rating, int32_t pilotModifier) -> void
+{
+    // The battle rating bar: 80 pixels at 18010, rising from y 0x58; the pilot modifier adds to it (or eats into it).
+    int32_t clamped = static_cast<int32_t>(rating > 18010.0 ? 18010.0 : static_cast<double>(rating));
+    int32_t bar = static_cast<int32_t>(static_cast<double>(clamped) * (1.0 / 18010.0) * 80.0);
+
+    if (const std::shared_ptr<MCLogPort> art = LogScreenArt("lsrupm09.tga"))
+    {
+        art->CopyTo(work.Frame(), 0x72, 5, false);
+    }
+
+    MCPane& pane = work.Frame();
+    int32_t barTop = 0x57 - bar;
+    DrawLine(pane, 0x74, 0x58, 0x78, 0x58, 0xe5);
+    DrawLine(pane, 0x74, barTop, 0x78, barTop, 0xe3);
+    int32_t top0 = 0x58 - bar;
+    DrawLine(pane, 0x73, 0x57, 0x73, top0, 0xe3);
+    DrawLine(pane, 0x79, 0x57, 0x79, top0, 0xe5);
+
+    for (int32_t x = 0x74; x <= 0x78; ++x)
+    {
+        DrawLine(pane, x, 0x57, x, top0, 0xe4);
+    }
+
+    DrawLine(pane, 0x74, 0x56 - bar, 0x78, 0x56 - bar, 0x10);
+    VfxPixelWrite(pane, 0x73, barTop, 0x10);
+    VfxPixelWrite(pane, 0x79, barTop, 0x10);
+
+    const int32_t modifier = pilotModifier;
+
+    if (modifier > 0)
+    {
+        // A good pilot: a red extension on top (up to the 18010 mark, and at least 7 pixels down from the top).
+        double extra = clamped + modifier <= 18010.0 ? static_cast<double>(modifier) : 18010.0 - clamped;
+        int32_t added = static_cast<int32_t>(static_cast<double>(static_cast<int32_t>(extra)) * (1.0 / 18010.0) * 80.0);
+        int32_t extensionTop = 0x58 - added - bar;
+
+        if (extensionTop < 7)
+        {
+            extensionTop = 0x52 - bar;
+        }
+
+        if (extensionTop != 0)
+        {
+            DrawLine(pane, 0x73, barTop, 0x73, extensionTop, 0xec);
+
+            for (int32_t x = 0x74; x <= 0x78; ++x)
+            {
+                DrawLine(pane, x, barTop, x, extensionTop, 0xc);
+            }
+
+            DrawLine(pane, 0x79, barTop, 0x79, extensionTop, 0x54);
+            DrawLine(pane, 0x74, extensionTop - 1, 0x78, extensionTop - 1, 0xec);
+        }
+    }
+    else if (modifier < 0)
+    {
+        // A poor pilot: the top of the bar turns dark.
+        int32_t taken = ~static_cast<int32_t>(static_cast<double>(modifier) * (1.0 / 18010.0) * 80.0);
+
+        if (taken > bar)
+        {
+            taken = bar;
+        }
+
+        if (taken != 0)
+        {
+            DrawLine(pane, 0x74, barTop, 0x78, barTop, 0xae);
+            int32_t bottom = taken - bar + 0x58;
+            DrawLine(pane, 0x73, top0, 0x73, bottom, 0xae);
+
+            for (int32_t x = 0x74; x <= 0x78; ++x)
+            {
+                DrawLine(pane, x, top0, x, bottom, 0xce);
+            }
+
+            DrawLine(pane, 0x79, top0, 0x79, bottom, 0xed);
+        }
+    }
 }
 
 // Logistics diagrams and the mech's condition (their code sits with the rows that draw them)
@@ -488,7 +610,7 @@ auto MCLogMech::CalcStatus() -> float
 {
     StatusValue = 0.0f;
 
-    if (PilotIndex < 0 && NetworkPilot.expired())
+    if ((UsesNetworkPilot() && NetworkPilot.expired()) || (!UsesNetworkPilot() && PilotIndex < 0))
     {
         return 0.0f;
     }
@@ -496,7 +618,7 @@ auto MCLogMech::CalcStatus() -> float
     float pilotFactor = 0.0f;
     std::shared_ptr<MCLogWarrior> warrior;
 
-    if (!LocalPart)
+    if (UsesNetworkPilot())
     {
         warrior = NetworkPilot.lock();
     }

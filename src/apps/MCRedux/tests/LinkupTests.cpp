@@ -75,6 +75,81 @@ namespace
 
         return false;
     }
+
+    /// <summary>Lets three machines handle what they were sent until <paramref name="done"/> (at most two seconds).</summary>
+    template <class Done>
+    bool ExchangeThree(MCSessionManager& one, MCSessionManager& two, MCSessionManager& three, Done&& done)
+    {
+        for (int round = 0; round < 400; round++)
+        {
+            one.ProcessMessages();
+            two.ProcessMessages();
+            three.ProcessMessages();
+
+            if (done())
+            {
+                return true;
+            }
+
+            SDL_Delay(5);
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// <paramref name="host"/> hosts a session at <paramref name="address"/>, <paramref name="guest"/> joins it and is
+    /// numbered, and what the join itself sent the guest (the player numbers) is verified.
+    /// </summary>
+    /// <returns>The host's record of the guest, with nothing waiting to be verified.</returns>
+    std::shared_ptr<MCFidpPlayer> HostWithNumberedGuest(MCSessionManager& host, MCSessionManager& guest,
+                                                        std::string_view address)
+    {
+        host.ConnectTcp(address);
+        MCFidpSession hosted(TestApplication);
+        hosted.SetName("Save transfer burst");
+        REQUIRE_EQ(host.HostSession(hosted, "Host"), 0);
+        guest.ConnectTcp(address);
+        std::shared_ptr<MCFidpSession> found;
+
+        for (int attempt = 0; attempt < 40 && found == nullptr; attempt++)
+        {
+            const std::optional<std::vector<std::shared_ptr<MCFidpSession>>> sessions = guest.GetSessions();
+            REQUIRE(sessions.has_value());
+
+            if (!sessions->empty())
+            {
+                found = sessions->front();
+            }
+
+            host.DirectPlay->Pump();
+            SDL_Delay(5);
+        }
+
+        REQUIRE(found != nullptr);
+        const _GUID instance = found->SessionDesc.guidInstance;
+        REQUIRE_EQ(WhilePumping(host, [&] { return guest.JoinSession(instance, "Guest"); }), 0);
+        REQUIRE(Exchange(host, guest, [&] { return guest.HasPlayerNumber; }));
+        const std::shared_ptr<MCFidpPlayer> guestOnHost = host.GetPlayer(guest.MyPlayerID);
+        REQUIRE(guestOnHost != nullptr);
+        REQUIRE(Exchange(host, guest, [&] { return guestOnHost->VerifyList.empty(); }));
+        return guestOnHost;
+    }
+
+    /// <summary>The message type the burst tests send (any type the linkup layer passes on to the game).</summary>
+    constexpr uint16_t ChunkType = 20;
+
+    /// <summary>
+    /// Sends one guaranteed "chunk" numbered <paramref name="index"/> to everyone, as the co-op save transfers send
+    /// theirs.
+    /// </summary>
+    void SendChunk(MCSessionManager& host, uint32_t index)
+    {
+        MCFIValueMessage chunk;
+        chunk.Header = FIMSG_GUARANTEED | ChunkType;
+        chunk.Value = index;
+        host.SendMessageToGroup(0, LinkupBytes(chunk));
+    }
 }
 
 /// <summary>
@@ -448,4 +523,314 @@ TEST_CASE("linkup: a joiner joins the host's session, is numbered, verified, mad
     CHECK(joiner.MyPlayer() == nullptr);
     REQUIRE(Exchange(host, joiner, [&] { return host.Players.size() == 1; }));
     CHECK(host.GetPlayer(host.MyPlayerID) != nullptr);
+}
+
+TEST_CASE("linkup: three campaign clients are numbered and receive a guaranteed group message")
+{
+    MCTestContextScope scope;
+    scope.Context().SetNet(std::make_unique<MCLoopbackTransport>());
+    constexpr std::string_view address = "127.0.0.1:28891";
+
+    MCSessionManager host(TestApplication);
+    host.ConnectTcp(address);
+    MCFidpSession hosted(TestApplication);
+    hosted.SetName("Solaris VII Co-op");
+    REQUIRE_EQ(host.HostSession(hosted, "Host"), 0);
+    uint32_t group = 0;
+    host.CreateGroup(group, "InnerSphereGroup", {}, 0);
+    REQUIRE(host.AddPlayerToGroup(group, 0));
+
+    auto join = [&](MCSessionManager& client, std::string_view name)
+    {
+        client.ConnectTcp(address);
+        std::shared_ptr<MCFidpSession> found;
+
+        for (int attempt = 0; attempt < 40 && found == nullptr; attempt++)
+        {
+            const std::optional<std::vector<std::shared_ptr<MCFidpSession>>> sessions = client.GetSessions();
+            REQUIRE(sessions.has_value());
+            if (!sessions->empty())
+            {
+                found = sessions->front();
+            }
+            host.DirectPlay->Pump();
+            SDL_Delay(5);
+        }
+
+        REQUIRE(found != nullptr);
+        const _GUID instance = found->SessionDesc.guidInstance;
+        REQUIRE_EQ(WhilePumping(host, [&] { return client.JoinSession(instance, name); }), 0);
+    };
+
+    MCSessionManager player2(TestApplication);
+    join(player2, "Player 2");
+    REQUIRE(Exchange(host, player2, [&] { return player2.HasPlayerNumber; }));
+    CHECK_EQ(player2.MyPlayer()->PlayerNumber, 1);
+    REQUIRE(host.AddPlayerToGroup(group, player2.MyPlayerID));
+
+    MCSessionManager player3(TestApplication);
+    join(player3, "Player 3");
+    REQUIRE(ExchangeThree(host, player2, player3,
+                          [&] { return player3.HasPlayerNumber && host.Players.size() == 3 && player2.Players.size() == 3; }));
+    CHECK_EQ(player3.MyPlayer()->PlayerNumber, 2);
+    CHECK_EQ(host.GetPlayer(player3.MyPlayerID)->PlayerNumber, 2);
+    CHECK_EQ(player2.GetPlayer(player3.MyPlayerID)->PlayerNumber, 2);
+    REQUIRE(ExchangeThree(host, player2, player3,
+                          [&]
+                          {
+                              const auto hostPlayer = player3.GetPlayer(host.MyPlayerID);
+                              const auto player2Entry = player3.GetPlayer(player2.MyPlayerID);
+                              return hostPlayer != nullptr && hostPlayer->IsInGroup(group) && player2Entry != nullptr &&
+                                     player2Entry->IsInGroup(group);
+                          }));
+
+    std::vector<std::vector<uint8_t>> hostMessages;
+    std::vector<std::vector<uint8_t>> player2Messages;
+    host.ApplicationCallback = [&](MCFidpMessage& msg)
+    { hostMessages.emplace_back(msg.Bytes().begin(), msg.Bytes().end()); };
+    player2.ApplicationCallback = [&](MCFidpMessage& msg)
+    { player2Messages.emplace_back(msg.Bytes().begin(), msg.Bytes().end()); };
+    MCFIValueMessage ping;
+    ping.Header = FIMSG_GUARANTEED | 20;
+    ping.Value = 0x33445566;
+    player3.SendMessageToGroup(group, LinkupBytes(ping));
+    REQUIRE(ExchangeThree(host, player2, player3,
+                          [&] { return !hostMessages.empty() && !player2Messages.empty(); }));
+    REQUIRE_EQ(hostMessages.size(), size_t{1});
+    REQUIRE_EQ(player2Messages.size(), size_t{1});
+    CHECK_EQ(ReadLinkupMessage<MCFIValueMessage>(hostMessages[0]).Value, 0x33445566u);
+    CHECK_EQ(ReadLinkupMessage<MCFIValueMessage>(player2Messages[0]).Value, 0x33445566u);
+}
+
+/// <summary>
+/// The guaranteed layer lets 128 messages to one player wait for their verifies; sending one more removes that player
+/// from the game (the original's answer to a peer that stopped answering). Nothing is verified while the sender stays
+/// inside one call, so a burst of 129 does it to a healthy peer. The co-op campaign sends its save as one such burst
+/// of 421-byte chunks (<c>MCMultiPlayer::SendCampaignAdvance</c>, <c>SendCampaignIdentitySave</c>,
+/// <c>SendCampaignLobbyReload</c>), so a save of 128 chunks or more (about 53 KB) removed every guest.
+/// </summary>
+/// <remarks>
+/// This is the layer's own behaviour, the original's, and it stays. The save transfers no longer reach it: they wait
+/// for room before each chunk (<see cref="MCSessionManager::WaitForVerifyRoom"/>, the next two tests).
+/// </remarks>
+TEST_CASE("linkup: a burst of 129 guaranteed messages removes a healthy player from the game")
+{
+    MCTestContextScope scope;
+    scope.Context().SetNet(std::make_unique<MCLoopbackTransport>());
+    MCSessionManager host(TestApplication);
+    MCSessionManager guest(TestApplication);
+    // The burst starts from an empty verify list.
+    const std::shared_ptr<MCFidpPlayer> guestOnHost = HostWithNumberedGuest(host, guest, "127.0.0.1:28889");
+
+    constexpr uint16_t chunkType = ChunkType;
+    bool guestRemoved = false;
+    std::vector<uint32_t> guestReceived;
+    guest.ApplicationCallback = [&](MCFidpMessage& msg)
+    {
+        const auto type = static_cast<uint16_t>(LinkupHeaderOf(msg.Bytes()) & FIMSG_TYPE_MASK);
+
+        if (type == static_cast<uint16_t>(MCLinkupMessageType::PlayerRemoved))
+        {
+            guestRemoved = true;
+        }
+        else if (type == chunkType)
+        {
+            guestReceived.push_back(ReadLinkupMessage<MCFIValueMessage>(msg.Bytes()).Value);
+        }
+    };
+
+    // The host does not handle messages between the sends.
+    auto sendChunk = [&](uint32_t index) { SendChunk(host, index); };
+
+    // 128 unverified messages are the most the layer holds for one player: the guest is still in the game.
+    constexpr uint32_t window = 128;
+
+    for (uint32_t index = 0; index < window; index++)
+    {
+        sendChunk(index);
+    }
+
+    CHECK(guestOnHost->HasPlayerNumber);
+    CHECK_EQ(guestOnHost->VerifyList.size(), size_t{window});
+    CHECK(guestOnHost->IsVerifyListFull());
+
+    // The 129th is not sent: the host removes the guest instead (its removal notice joins the list), and nothing
+    // sent afterwards goes to it.
+    sendChunk(window);
+    CHECK(!guestOnHost->HasPlayerNumber);
+    CHECK_EQ(guestOnHost->VerifyList.size(), size_t{window} + 1);
+    sendChunk(window + 1);
+    CHECK_EQ(guestOnHost->VerifyList.size(), size_t{window} + 1);
+
+    // The guest, which answered everything it was sent, is told it was removed, and never sees the 129th chunk.
+    REQUIRE(Exchange(host, guest, [&] { return guestRemoved; }));
+    CHECK(std::ranges::none_of(guestReceived, [&](uint32_t value) { return value >= window; }));
+}
+
+/// <summary>
+/// Co-op (session of 2026-11-16): a receive pass takes every guaranteed message that is waiting, however many. The
+/// original took 0x28 (40) from one sender and let the rest go, and the sender sent them again 1.5 seconds later: a
+/// co-op player's ready-up sent the host's whole force as unit profiles (about ten messages each, seven units in that
+/// session), so the READY that ended the burst reached the guest 1.5 s late (once 2.75 s) whenever five or more units
+/// went with it. Sixty messages are well over the old limit and well under the 128 the layer holds for one player.
+/// </summary>
+TEST_CASE("linkup: a burst of guaranteed messages is taken whole in one receive pass, not forty and the rest on a resend")
+{
+    MCTestContextScope scope;
+    scope.Context().SetNet(std::make_unique<MCLoopbackTransport>());
+    MCSessionManager host(TestApplication);
+    MCSessionManager guest(TestApplication);
+    const std::shared_ptr<MCFidpPlayer> guestOnHost = HostWithNumberedGuest(host, guest, "127.0.0.1:28870");
+
+    std::vector<uint32_t> guestReceived;
+    guest.ApplicationCallback = [&](MCFidpMessage& msg)
+    {
+        if (static_cast<uint16_t>(LinkupHeaderOf(msg.Bytes()) & FIMSG_TYPE_MASK) == ChunkType)
+        {
+            guestReceived.push_back(ReadLinkupMessage<MCFIValueMessage>(msg.Bytes()).Value);
+        }
+    };
+
+    constexpr uint32_t burst = 60;
+
+    for (uint32_t index = 0; index < burst; index++)
+    {
+        SendChunk(host, index);
+    }
+
+    // One pass of the guest's frame, with the whole burst waiting: all of it arrives, in order.
+    guest.ProcessMessages();
+    REQUIRE_EQ(guestReceived.size(), size_t{burst});
+    bool inOrder = true;
+
+    for (uint32_t index = 0; index < burst; index++)
+    {
+        inOrder = inOrder && guestReceived[index] == index;
+    }
+
+    CHECK(inOrder);
+
+    // The host is told of every one of them (two verifies, not one), so none is sent again.
+    REQUIRE(Exchange(host, guest, [&] { return guestOnHost->VerifyList.empty(); }));
+    CHECK_EQ(guestReceived.size(), size_t{burst});
+}
+
+/// <summary>
+/// A long send that waits for room before each message, as the co-op campaign's save transfers do
+/// (<c>MCMultiPlayer::WaitForCampaignTransferRoom</c>), keeps a player that is answering in the game however many
+/// messages follow: 400 chunks here, a save of about 168 KB. No more than the limit ever wait for their verifies, and
+/// every chunk arrives once, in order.
+/// </summary>
+TEST_CASE("linkup: a long guaranteed send that waits for verifies keeps an answering player in the game")
+{
+    MCTestContextScope scope;
+    scope.Context().SetNet(std::make_unique<MCLoopbackTransport>());
+    MCSessionManager host(TestApplication);
+    MCSessionManager guest(TestApplication);
+    const std::shared_ptr<MCFidpPlayer> guestOnHost = HostWithNumberedGuest(host, guest, "127.0.0.1:28888");
+
+    std::atomic<bool> guestRemoved = false;
+    std::vector<uint32_t> guestReceived;
+    guest.ApplicationCallback = [&](MCFidpMessage& msg)
+    {
+        const auto type = static_cast<uint16_t>(LinkupHeaderOf(msg.Bytes()) & FIMSG_TYPE_MASK);
+
+        if (type == static_cast<uint16_t>(MCLinkupMessageType::PlayerRemoved))
+        {
+            guestRemoved = true;
+        }
+        else if (type == ChunkType)
+        {
+            guestReceived.push_back(ReadLinkupMessage<MCFIValueMessage>(msg.Bytes()).Value);
+        }
+    };
+
+    // The guest runs its frames on a thread of its own, as a guest's game does while the host is inside one call.
+    // (No REQUIRE until the thread is joined: nothing may leave this scope while it runs.)
+    std::atomic<bool> stop = false;
+    std::thread guestFrames(
+        [&]
+        {
+            while (!stop)
+            {
+                guest.ProcessMessages();
+                SDL_Delay(1);
+            }
+        });
+
+    constexpr uint32_t chunks = 400;
+    constexpr int maxUnverified = 32;
+    const std::chrono::milliseconds patience(5000);
+    std::vector<uint32_t> notWaitedFor;
+    bool everTimedOut = false;
+    int mostUnverified = 0;
+
+    for (uint32_t index = 0; index < chunks; index++)
+    {
+        everTimedOut = !host.WaitForVerifyRoom(maxUnverified, patience, notWaitedFor) || everTimedOut;
+        SendChunk(host, index);
+        mostUnverified = std::max(mostUnverified, guestOnHost->VerifyCountDifference());
+    }
+
+    // The rest is verified too: a limit of 0 waits for an empty list.
+    const bool allVerified = host.WaitForVerifyRoom(0, patience, notWaitedFor);
+    stop = true;
+    guestFrames.join();
+
+    CHECK(!everTimedOut);
+    CHECK(allVerified);
+    CHECK(notWaitedFor.empty());
+    CHECK(guestOnHost->HasPlayerNumber);
+    CHECK(guestOnHost->VerifyList.empty());
+    // One message goes out each time there is room, so at most one more than the limit waits.
+    CHECK(mostUnverified <= maxUnverified + 1);
+    CHECK(!guestRemoved);
+
+    // The guest hands the chunks on in order; what its thread had not handed on yet follows here.
+    REQUIRE(Exchange(host, guest, [&] { return guestReceived.size() >= chunks; }));
+    REQUIRE_EQ(guestReceived.size(), size_t{chunks});
+    bool inOrder = true;
+
+    for (uint32_t index = 0; index < chunks; index++)
+    {
+        inOrder = inOrder && guestReceived[index] == index;
+    }
+
+    CHECK(inOrder);
+    CHECK(!guestRemoved);
+}
+
+/// <summary>
+/// A player that does not answer holds a waiting send up once: when the time runs out it is no longer waited for, so
+/// the messages that follow go out without a wait (and the layer removes that player at its own limit, as before).
+/// </summary>
+TEST_CASE("linkup: a send that waits for verifies gives up on a player that does not answer, once")
+{
+    MCTestContextScope scope;
+    scope.Context().SetNet(std::make_unique<MCLoopbackTransport>());
+    MCSessionManager host(TestApplication);
+    MCSessionManager guest(TestApplication);
+    const std::shared_ptr<MCFidpPlayer> guestOnHost = HostWithNumberedGuest(host, guest, "127.0.0.1:28887");
+
+    // The guest handles nothing from here on. Three unverified messages are over a limit of two.
+    for (uint32_t index = 0; index < 3; index++)
+    {
+        SendChunk(host, index);
+    }
+
+    std::vector<uint32_t> notWaitedFor;
+    CHECK(host.WaitForVerifyRoom(3, std::chrono::milliseconds(50), notWaitedFor));
+    CHECK(notWaitedFor.empty());
+
+    const std::chrono::steady_clock::time_point before = std::chrono::steady_clock::now();
+    CHECK(!host.WaitForVerifyRoom(2, std::chrono::milliseconds(50), notWaitedFor));
+    CHECK(std::chrono::steady_clock::now() - before >= std::chrono::milliseconds(50));
+    REQUIRE_EQ(notWaitedFor.size(), size_t{1});
+    CHECK_EQ(notWaitedFor[0], guest.MyPlayerID);
+    CHECK_EQ(guestOnHost->VerifyList.size(), size_t{3});
+
+    // It is not waited for again, however long the caller would wait.
+    CHECK(host.WaitForVerifyRoom(2, std::chrono::milliseconds(60000), notWaitedFor));
+    CHECK_EQ(notWaitedFor.size(), size_t{1});
+    CHECK(guestOnHost->HasPlayerNumber);
 }

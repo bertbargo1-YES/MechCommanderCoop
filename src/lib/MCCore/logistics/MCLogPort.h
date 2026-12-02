@@ -21,6 +21,23 @@ public:
     /// </summary>
     void Load(std::string_view fileName);
 
+    /// <summary>
+    /// As <see cref="Load(std::string_view)"/>, then paints over the drop-zone flags baked into a campaign mission's
+    /// map picture (<see cref="ClearBakedDropFlags"/>) when <paramref name="clearDropFlags"/>.
+    /// </summary>
+    void Load(std::string_view fileName, bool clearDropFlags);
+
+    /// <summary>
+    /// Port addition: paints over the "F1", "F2", "F3" drop-zone flags the campaign missions' map pictures carry (the
+    /// original shows them as the lances' drop points) with the terrain around them, so the co-op briefing's own
+    /// per-player markers are the only ones on the map. The flag sprite is recognised by its palette indices (a light
+    /// grey fill used nowhere else in the pictures, a black outline, a gold star); the numbered objective pins are left
+    /// alone. <paramref name="pixels"/> is the picture's 8-bit palette indices, <paramref name="width"/> by
+    /// <paramref name="height"/>.
+    /// </summary>
+    /// <returns>How many flags were painted over.</returns>
+    static int32_t ClearBakedDropFlags(std::span<uint8_t> pixels, int32_t width, int32_t height);
+
     /// <summary>Frees the bitmap and the pane; the size is kept.</summary>
     void Destroy() override;
 };

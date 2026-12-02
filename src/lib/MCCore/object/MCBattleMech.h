@@ -102,6 +102,17 @@ public:
     virtual float GetWeaponHeat(int32_t weaponIndex);
     /// <summary>A networked mech's movement: follows the move chunks.</summary>
     virtual void NetUpdateMovement();
+    /// <summary>
+    /// Port (co-op guest): takes a fall, or the getting up from one, from the host's last status chunk, wherever this
+    /// copy is on its path. Returns whether this frame's movement ends here (it fell, rose, or is held on the ground).
+    /// </summary>
+    /// <remarks>
+    /// For every mech a guest shows. Another player's mech is driven by the network (<see cref="NetUpdateMovement"/>).
+    /// An enemy's is not: the mission gives it AI control on every machine, so a guest moves it with its own copy of
+    /// the AI (<see cref="UpdateMovement"/>), which never looked at the host's body state. In a test session: the
+    /// host sent 41 falls and stand-ups, the guest applied the two of a player's mech and none of the enemy's.
+    /// </remarks>
+    bool TakeHostFall();
     /// <summary>Plays a critical hit of a network chunk.</summary>
     virtual void HandleCriticalHit(int32_t bodyLocation, int32_t criticalSpace);
     /// <summary>The damage the mech's weapons deal against a still target in 10 seconds.</summary>
@@ -114,6 +125,16 @@ public:
     int32_t CalcLegStatus();
     /// <summary>Sets and returns the torso status: 1 when the centre torso is damaged, else 0.</summary>
     int32_t CalcTorsoStatus();
+    /// <summary>Temporary co-op test hook: destroys this mech's cockpit through normal critical-hit handling.</summary>
+    bool DestroyCockpitForTesting();
+    /// <summary>
+    /// Port (co-op, user decision 2026-11-15): a mech taken as salvage has no working sensor (its pilot was killed in
+    /// the head or ejected, and either wrecks the sensors). Destroys the sensor without the hit's sound and sparks and
+    /// marks the critical spaces it sits in as hit, so the salvage list does not name it and the salvaged mech's
+    /// profile keeps it destroyed.
+    /// </summary>
+    /// <returns>Whether a working sensor was destroyed.</returns>
+    bool DestroySensorAsSalvage();
     /// <summary>Drives a jump under way: on landing, back on the path.</summary>
     int UpdateJump();
     /// <summary>Pivots in place before moving; nonzero while turning.</summary>
@@ -177,6 +198,10 @@ public:
     MCVector3D JumpGoal;
     /// <summary>When the center torso's internal structure was first injured (-1 before); destroyBodyLocation.</summary>
     float CenterTorsoInjuredTime = -1.0f;
+    /// <summary>Port (co-op diagnostic): the status chunk's body state the log last saw for this mech (-1: none yet).</summary>
+    int8_t LoggedNetBodyState = -1;
+    /// <summary>Port (co-op guest): the body state of the host's last status chunk for this mech (-1: none yet).</summary>
+    int8_t LastHostNetBodyState = -1;
     /// <summary>Set by a hit from behind (outside 90 degrees of the torso); a fall then goes forward (gesture 7).</summary>
     bool HitFromBehindThisFrame = false;
     /// <summary>Set by a hit from the front; a fall then goes backward (gesture 8). Both clear when the fall starts.</summary>

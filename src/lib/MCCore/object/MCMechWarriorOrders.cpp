@@ -4,6 +4,8 @@
 #include "lib/MCFatal.h"
 #include "main/MCGameSession.h"
 #include "main/MCMissionGlobals.h"
+#include "main/MCCoopDiagnostics.h"
+#include "mission/MCScenario.h"
 #include "network/MCMultiPlayer.h"
 #include "object/MCMasterComponent.h"
 #include "object/MCMover.h"
@@ -556,11 +558,26 @@ auto MCMechWarrior::OrderJumpToPoint(int unitOrder, int setTacOrder, MCOrderOrig
     const auto mover = std::static_pointer_cast<MCMover>(LockObject(Vehicle));
     const float jumpRange = mover->GetJumpRange();
 
+    // Diagnostic (co-op): a jump this order silently drops (too far from where the mech stands now, or onto a blocked
+    // cell) leaves the mech standing; a queued jump that "never happened" (MIS0404, session of 2026-11-16) could not be
+    // told from one that was never given.
+    const auto logRefused = [&](std::string_view why)
+    {
+        if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign && MultiPlayer()->InMission)
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCMP_ORDER;event=jump-refused;t={:.1f};part={};why={};point=({:.0f},{:.0f});distance={:.0f};"
+                "range={:.0f}",
+                ScenarioTime, mover->PartId, why, location.X, location.Y, mover->DistanceFrom(location), jumpRange));
+        }
+    };
+
     if (mover->DistanceFrom(location) <= jumpRange)
     {
         // A mech can't land on a blocked cell.
         if (mover->ObjectClass == MCObjectClass::BattleMech && !PositionPassable(location))
         {
+            logRefused("blocked");
             return 1;
         }
 
@@ -581,6 +598,10 @@ auto MCMechWarrior::OrderJumpToPoint(int unitOrder, int setTacOrder, MCOrderOrig
                 SetGeneralTacOrder(order);
             }
         }
+    }
+    else
+    {
+        logRefused("range");
     }
 
     return 1;
@@ -897,6 +918,21 @@ auto MCMechWarrior::OrderWithdraw(int unitOrder, MCOrderOrigin origin, MCVector3
     const auto mover = std::static_pointer_cast<MCMover>(LockObject(Vehicle));
     Assert(mover != nullptr, 0, " orderWithdraw:Warrior has no Vehicle ");
     mover->Withdrawing = true;
+    mover->WithdrawGoal = goal;
+    mover->HasWithdrawGoal = true;
+
+    if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        multiplayer != nullptr && multiplayer->CooperativeCampaign)
+    {
+        // Diagnostic: every Withdraw order in a co-op campaign and who gave it (origin 0 player, 1 a script through
+        // the ABL orderwithdraw, 2 the unit's own AI or an alarm), with the unit's position and the mission time.
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP_IDMAP;event=withdraw_order;mission={};part={};commander={};origin={};unit_order={};x={:.0f};"
+            "y={:.0f};time={:.1f};role={}",
+            Scenario() != nullptr ? Scenario()->ScenarioScript : "<none>", mover->PartId, mover->GetCommanderId(),
+            static_cast<int32_t>(origin), unitOrder, mover->GetPosition().X, mover->GetPosition().Y, ActualTime,
+            multiplayer->IsHost ? "host" : "guest"));
+    }
 
     if (origin == MCOrderOrigin::Commander)
     {

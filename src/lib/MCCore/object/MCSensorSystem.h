@@ -6,6 +6,22 @@ class MCGameObject;
 class MCTeam;
 
 /// <summary>
+/// The mission time of a sensor's first scan: 0.25 s, and 0.1 s for each sensor before it in its pool
+/// (<paramref name="placeInPool"/>, the sensor's id), so a pool of 65 first scans between 0.25 and 6.65 s. Until its
+/// first scan a sensor holds no contacts.
+/// </summary>
+/// <remarks>
+/// Port fix (2026-11-19): the original staggered by the count of sensors ever made, which was the same thing while one
+/// pool was made once. The port makes a new pool for every mission and the count is never taken down (OB-144), so in
+/// the Nth mission of one sitting the first scans started 6.5 * (N - 1) s later: 45.75 to 52.15 s in the eighth
+/// ("Sensors stopped working" after MIS0103 was retried six times in a sitting of eight missions).
+/// </remarks>
+constexpr float MCSensorFirstScanTime(int32_t placeInPool)
+{
+    return static_cast<float>(placeInPool * 0.1 + 0.25);
+}
+
+/// <summary>
 /// One object's sensors: a range (by the owner's speed and its pilot's sensor skill), scaled by the enemy's
 /// jammers and ECM, and the contacts it currently holds. Pooled by the <see cref="MCSensorSystemManager"/>.
 /// </summary>

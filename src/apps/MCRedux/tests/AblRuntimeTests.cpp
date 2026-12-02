@@ -10,6 +10,7 @@
 #include "fakes/MCScriptedRandom.h"
 #include "main/MCGameContext.h"
 #include "mission/MCScenario.h"
+#include "network/MCMultiPlayer.h"
 #include "object/MCMover.h"
 #include "object/MCMoverGameSystem.h"
 #include "object/MCObjectQueue.h"
@@ -18,6 +19,127 @@
 // ABL's runtime: running modules (arithmetic, control flow, calls, arrays, statics, libraries, parameters from C++),
 // its runtime errors, the standard routines and the debugger. Expected values come from the language as the retail
 // scripts use it, the original's runtime error table and original-bugs.md for the kept quirks.
+
+TEST_CASE("campaign co-op player force lists the company before authored player-side units")
+{
+    // MIS0103: parts 22-24 are the players' company mechs (player, active, existing); part 21 is the Raven (a player part
+    // that starts inactive); parts 19-20 are disabled placeholders.
+    CHECK(MCMultiPlayer::IsCampaignCompanyPart(true, 1, 1));
+    CHECK(!MCMultiPlayer::IsCampaignCompanyPart(true, 0, 1)); // the Raven: inactive until a player gets close
+    CHECK(!MCMultiPlayer::IsCampaignCompanyPart(true, 1, 0));
+    CHECK(!MCMultiPlayer::IsCampaignCompanyPart(false, 1, 1));
+
+    // Scripted player-side units (the Raven, reinforcements) always belong to the host's commander, wherever the host
+    // sits among the three slots; an unknown or out-of-range host number falls back to commander 0.
+    CHECK_EQ(MCMultiPlayer::ScriptedPlayerPartCommander(0), 0);
+    CHECK_EQ(MCMultiPlayer::ScriptedPlayerPartCommander(1), 1);
+    CHECK_EQ(MCMultiPlayer::ScriptedPlayerPartCommander(2), 2);
+    CHECK_EQ(MCMultiPlayer::ScriptedPlayerPartCommander(-1), 0);
+    CHECK_EQ(MCMultiPlayer::ScriptedPlayerPartCommander(3), 0);
+
+    // The host's starting camera looks at the first company mech, not at a scripted rescue that sorts first
+    // (MIS0103: local movers are [Raven 524, 512, 513, 514]).
+    const std::vector<int32_t> localMovers{524, 512, 513, 514};
+    CHECK_EQ(MCMultiPlayer::StartCameraMoverIndex(4, [&](int32_t i) { return localMovers[static_cast<size_t>(i)] != 524; }),
+             1);
+    // A guest with only its own company mechs keeps looking at its first one; with none it falls back to the first.
+    CHECK_EQ(MCMultiPlayer::StartCameraMoverIndex(3, [](int32_t) { return true; }), 0);
+    CHECK_EQ(MCMultiPlayer::StartCameraMoverIndex(2, [](int32_t) { return false; }), 0);
+    CHECK_EQ(MCMultiPlayer::StartCameraMoverIndex(0, [](int32_t) { return true; }), 0);
+
+    // The co-op roster has the Raven (runtime part 524) first; the script ignores only the last entry, so she must
+    // end up last: the single-player order.
+    std::vector<int32_t> list{524, 512, 513, 514};
+    PutCampaignCompanyFirst(list, [](int32_t id) { return id != 524; });
+    CHECK(list == (std::vector<int32_t>{512, 513, 514, 524}));
+
+    // Relative order inside each side is kept.
+    std::vector<int32_t> mixed{900, 512, 901, 513, 514};
+    PutCampaignCompanyFirst(mixed, [](int32_t id) { return id < 600; });
+    CHECK(mixed == (std::vector<int32_t>{512, 513, 514, 900, 901}));
+}
+
+TEST_CASE("campaign co-op ambiguous legacy alias falls back to a direct hit that is a slot candidate")
+{
+    // MIS0103 with two deployed commanders: part 512 (commander 0) shares group 0 / member 0 with commander 1's mech.
+    const auto alice = std::make_shared<int>(512);
+    const auto bob = std::make_shared<int>(896);
+    const auto stranger = std::make_shared<int>(2048);
+    const std::vector<std::shared_ptr<int>> candidates{alice, bob};
+
+    CHECK(IsLegacyAliasCandidate(candidates, alice)); // a runtime id from getunitmates resolves to that mover
+    CHECK(IsLegacyAliasCandidate(candidates, bob));
+    CHECK(!IsLegacyAliasCandidate(candidates, stranger)); // a direct hit that is not a candidate stays unresolved
+    CHECK(!IsLegacyAliasCandidate(candidates, std::shared_ptr<int>{})); // no live mover with that id: unresolved
+}
+
+TEST_CASE("campaign co-op legacy slot alias is for mission scripts, not unit brains' runtime ids")
+{
+    // A mission script's authored reference in the encoded range may be remapped.
+    CHECK(ShouldApplyLegacyGroupAlias(true, 910, false));
+    CHECK(ShouldApplyLegacyGroupAlias(true, 0x200, false));
+    // A unit brain's contact id for a player's mech (commander 0/1/2, group 0, member 0) must reach the direct lookup.
+    CHECK(!ShouldApplyLegacyGroupAlias(true, 512, true));
+    CHECK(!ShouldApplyLegacyGroupAlias(true, 896, true));
+    CHECK(!ShouldApplyLegacyGroupAlias(true, 1280, true));
+    // Outside the encoded range, or outside campaign co-op, lookups are unchanged.
+    CHECK(!ShouldApplyLegacyGroupAlias(true, 100, false));
+    CHECK(!ShouldApplyLegacyGroupAlias(true, 0x1000, false));
+    CHECK(!ShouldApplyLegacyGroupAlias(false, 910, false));
+}
+
+TEST_CASE("diagnostic throttle logs the first call, changes and the 100th/1000th repeats")
+{
+    AblDiagnosticThrottle throttle;
+    const AblDiagnosticThrottle::Key a = {1, 897, 2049, 1, 0};
+    const AblDiagnosticThrottle::Key b = {1, 897, 2049, 1, 1};
+    const AblDiagnosticThrottle::Key otherMission = {2, 897, 2049, 1, 0};
+
+    CHECK(throttle.ShouldLog(a));
+    int32_t logged = 1;
+    for (int32_t repeat = 2; repeat <= 1000; ++repeat)
+    {
+        if (throttle.ShouldLog(a))
+        {
+            ++logged;
+            CHECK(repeat == 100 || repeat == 1000);
+        }
+    }
+    CHECK_EQ(logged, 3);
+    CHECK_EQ(throttle.Count(a), 1000);
+
+    // A different result is a new key and logs at once; a change always logs; the same id in another mission is new.
+    CHECK(throttle.ShouldLog(b));
+    CHECK(throttle.ShouldLog(b, true));
+    CHECK(throttle.ShouldLog(otherMission));
+    CHECK(!throttle.ShouldLog(otherMission));
+    CHECK_EQ(throttle.Count(AblDiagnosticThrottle::Key{9, 9, 9, 9, 9}), 0);
+}
+
+TEST_CASE("campaign co-op authored force ids move up three commanders")
+{
+    // The generated co-op scenario holds the mission's commanders 0, 1, 2 (player, Clan, Allied) at 3, 4, 5.
+    CHECK_EQ(CooperativeAuthoredCommander(true, 1), 4);
+    CHECK_EQ(CooperativeAuthoredCommander(true, 2), 5);
+    CHECK_EQ(CooperativeAuthoredCommander(false, 1), 1);
+
+    // MIS0105's CLAN_VEHICLE0_STAR4 (944 = commander 1, group 4, member 0) is commander 4, group 4, member 0 in co-op:
+    // 0x200 + (4 * 32 + 4) * 12.
+    CHECK_EQ(CooperativeAuthoredPartId(true, 944), 0x200 + (4 * 32 + 4) * 12);
+    CHECK_EQ(CooperativeAuthoredPartId(true, 1280), 1280 + 1152);
+    CHECK_EQ(CooperativeAuthoredPartId(false, 944), 944);
+    // Ids outside the authored commanders' range (a group id, a co-op runtime id of commander 3 or more) are unchanged.
+    CHECK_EQ(CooperativeAuthoredPartId(true, 165), 165);
+    CHECK_EQ(CooperativeAuthoredPartId(true, 0x200 + 3 * 384), 0x200 + 3 * 384);
+    CHECK_EQ(CooperativeAuthoredPartId(true, 2096), 2096);
+    // Distance questions let a live human unit at the exact runtime id win; Clan/Allied units sit on commanders 4/5.
+    CHECK(IsCooperativeHumanCommander(0));
+    CHECK(IsCooperativeHumanCommander(2));
+    CHECK(!IsCooperativeHumanCommander(3));
+    CHECK(!IsCooperativeHumanCommander(CooperativeAuthoredCommander(true, 1)));
+    CHECK(!IsCooperativeHumanCommander(CooperativeAuthoredCommander(true, 2)));
+    CHECK(!IsCooperativeHumanCommander(-1));
+}
 
 namespace
 {

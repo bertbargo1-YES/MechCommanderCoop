@@ -9,6 +9,7 @@
 #include "lib/MCFile.h"
 #include "lib/MCFrameOfRef.h"
 #include "lib/MCVector2D.h"
+#include "main/MCCoopDiagnostics.h"
 #include "main/MCMissionGlobals.h"
 #include "mission/MCScenario.h"
 #include "network/MCMultiPlayer.h"
@@ -20,6 +21,7 @@
 #include "object/MCBuilding.h"
 #include "object/MCBuildingType.h"
 #include "object/MCBuildingMarines.h"
+#include "object/MCCommander.h"
 #include "object/MCObjectDrawing.h"
 #include "object/MCMiscTerrainObject.h"
 #include "object/MCMiscTerrainObjectType.h"
@@ -78,7 +80,7 @@ namespace
     {
         if (!IsGroupId(partId))
         {
-            std::shared_ptr<MCGameObject> object = FindObject(abl, partId);
+            std::shared_ptr<MCGameObject> object = FindObject(abl, partId, nullptr, true, true);
 
             if (object)
             {
@@ -130,7 +132,7 @@ auto ExecHbDistanceToObject(MCAblRuntime& abl) -> MCAblTypeId
     abl.ExecExpression();
     int32_t targetId = abl.Top().Integer;
     abl.Top().Real = -1.0f;
-    std::shared_ptr<MCGameObject> target = FindObject(abl, targetId);
+    std::shared_ptr<MCGameObject> target = FindObject(abl, targetId, nullptr, true, true);
 
     if (target)
     {
@@ -198,11 +200,35 @@ auto ExecHbObjectCreate(MCAblRuntime& abl) -> MCAblTypeId
     abl.Top().Integer = 0;
 
     const std::vector<MCCreatedPart>& createdParts = Scenario()->CreatedParts;
+    const bool cooperative = MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign;
 
-    if (const auto created = std::ranges::find(createdParts, partId, &MCCreatedPart::PartId);
+    // A script names a not-yet-created unit by its authored part id. The generated co-op scenario moves the mission's
+    // authored commanders up by three, so the unit's runtime id is the authored id shifted by three commanders.
+    int32_t runtimePartId = partId;
+    if (cooperative && std::ranges::find(createdParts, partId, &MCCreatedPart::PartId) == createdParts.end())
+    {
+        runtimePartId = CooperativeAuthoredPartId(true, partId);
+    }
+
+    if (cooperative)
+    {
+        // Diagnostic: which scripted parts a mission's objectCreate calls reach (the first call per part id and mission).
+        static MCOncePerMission<int32_t> loggedCreates;
+        if (loggedCreates.First(partId))
+        {
+            const auto known = std::ranges::find(createdParts, runtimePartId, &MCCreatedPart::PartId);
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCMP_IDMAP;event=object_create;mission={};input_part={};runtime_part={};matches_created_part={};"
+                "already_created={};created_parts={}",
+                Scenario()->ScenarioScript, partId, runtimePartId, known != createdParts.end(),
+                known != createdParts.end() && known->Created, createdParts.size()));
+        }
+    }
+
+    if (const auto created = std::ranges::find(createdParts, runtimePartId, &MCCreatedPart::PartId);
         created != createdParts.end() && !created->Created)
     {
-        Scenario()->CreateScenarioObject(partId);
+        Scenario()->CreateScenarioObject(runtimePartId);
         InnerSphereTeam()->ScanBattlefield();
 
         if (AlliedTeam())
@@ -249,13 +275,43 @@ auto ExecHbObjectStatus(MCAblRuntime& abl) -> MCAblTypeId
     int32_t partId = abl.Top().Integer;
     abl.Top().Integer = -1;
 
+    if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+    {
+        // Diagnostic: the first calls of objectStatus of each mission (groups included), to see what it asks about.
+        static MCCountPerMission<int32_t> loggedCalls;
+        if (loggedCalls.Next(0) <= 40)
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCMP_IDMAP;event=object_status_call;mission={};input_part={};is_group={}",
+                Scenario() != nullptr ? Scenario()->ScenarioScript : "<none>", partId, IsGroupId(partId)));
+        }
+    }
+
     if (!IsGroupId(partId))
     {
-        std::shared_ptr<MCGameObject> object = FindObject(abl, partId);
+        bool usedAlias = false;
+        std::shared_ptr<MCGameObject> object = FindObject(abl, partId, &usedAlias, true);
 
         if (object)
         {
             abl.Top().Integer = static_cast<uint8_t>(object->Status);
+        }
+
+        if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
+        {
+            // Diagnostic: what a script's objectStatus (and so isdead) resolved to; the first call per part id and
+            // mission.
+            static MCOncePerMission<int32_t> loggedStatus;
+            if (loggedStatus.First(partId))
+            {
+                LogCooperativeCampaignDiagnostic(std::format(
+                    "MCMP_IDMAP;event=object_status;mission={};input_part={};found={};alias={};runtime_part={};"
+                    "commander={};status={};not_yet_created={};result={}",
+                    Scenario() != nullptr ? Scenario()->ScenarioScript : "<none>", partId, object != nullptr, usedAlias,
+                    object != nullptr ? object->PartId : -1, object != nullptr ? object->GetCommanderId() : -1,
+                    object != nullptr ? static_cast<int>(static_cast<uint8_t>(object->Status)) : -1,
+                    false, abl.Top().Integer));
+            }
         }
 
         abl.GetCodeToken();
@@ -300,13 +356,34 @@ auto ExecHbObjectStatusCount(MCAblRuntime& abl) -> MCAblTypeId
     std::span<int32_t> counts = abl.NextReference<int32_t>();
     abl.Pop();
 
+    // Co-op holds the mission's authored commanders 1 (Clan) and 2 (Allied) at 4 and 5.
+    const bool cooperative = MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign;
+    std::array<int32_t, 9> countsBefore{};
+    std::ranges::copy(counts.first(std::min<size_t>(counts.size(), countsBefore.size())), countsBefore.begin());
+
     if (!IsGroupId(partId))
     {
-        std::shared_ptr<MCGameObject> object = FindObject(abl, partId);
+        std::shared_ptr<MCGameObject> object = FindObject(abl, partId, nullptr, true);
 
         if (object)
         {
             counts[static_cast<uint8_t>(object->Status)]++;
+        }
+
+        if (cooperative)
+        {
+            // Diagnostic: what a script's isdead-style status count resolved to (the first call per part id and
+            // mission).
+            static MCOncePerMission<int32_t> loggedCounts;
+            if (loggedCounts.First(partId))
+            {
+                LogCooperativeCampaignDiagnostic(std::format(
+                    "MCMP_IDMAP;event=object_status_count;mission={};input_part={};found={};runtime_part={};"
+                    "commander={};status={}",
+                    Scenario() != nullptr ? Scenario()->ScenarioScript : "<none>", partId, object != nullptr,
+                    object != nullptr ? object->PartId : -1, object != nullptr ? object->GetCommanderId() : -1,
+                    object != nullptr ? static_cast<int>(static_cast<uint8_t>(object->Status)) : -1));
+            }
         }
     }
     else if (partId < 0x21)
@@ -315,11 +392,13 @@ auto ExecHbObjectStatusCount(MCAblRuntime& abl) -> MCAblTypeId
     }
     else if (partId >= 0x149 && partId < 0x169)
     {
-        CommanderById(2)->GetGroup(partId - 0x149)->StatusCount(ArrayArgument(counts, 9));
+        CommanderById(CooperativeAuthoredCommander(cooperative, 2))->GetGroup(partId - 0x149)
+            ->StatusCount(ArrayArgument(counts, 9));
     }
     else if (partId >= 0xa5 && partId < 0xc5)
     {
-        CommanderById(1)->GetGroup(partId - 0xa5)->StatusCount(ArrayArgument(counts, 9));
+        CommanderById(CooperativeAuthoredCommander(cooperative, 1))->GetGroup(partId - 0xa5)
+            ->StatusCount(ArrayArgument(counts, 9));
     }
     else if (partId == 500)
     {
@@ -335,6 +414,23 @@ auto ExecHbObjectStatusCount(MCAblRuntime& abl) -> MCAblTypeId
     else if (partId == 0x1f5)
     {
         ClanTeam()->StatusCount(ArrayArgument(counts, 9));
+    }
+
+    if (cooperative && partId >= 0xa5 && partId < 0xc5 && counts.size() > 6)
+    {
+        // Diagnostic: how many of a Clan group count as destroyed (2) and as withdrawn (6), logged when either changes.
+        // A mover whose pilot is withdrawn counts as withdrawn, not destroyed (MCMoverGroup::StatusCount).
+        static std::map<int32_t, std::pair<int32_t, int32_t>> lastLogged;
+        const std::pair<int32_t, int32_t> now{counts[2] - countsBefore[2], counts[6] - countsBefore[6]};
+        const auto [it, inserted] = lastLogged.try_emplace(partId, now);
+        if (inserted || it->second != now)
+        {
+            it->second = now;
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCMP_IDMAP;event=group_status_count;mission={};group={};destroyed={};withdrawn={};time={:.1f}",
+                Scenario() != nullptr ? Scenario()->ScenarioScript : "<none>", partId, now.first, now.second,
+                ActualTime));
+        }
     }
 
     abl.GetCodeToken();
@@ -546,13 +642,36 @@ auto ExecHbSetObjActive(MCAblRuntime& abl) -> MCAblTypeId
 
     if (!IsGroupId(partId))
     {
-        std::shared_ptr<MCGameObject> object = FindObject(abl, partId);
+        // Wake-up and sleep calls name the mission's authored units, so a reference to authored commander 1 or 2
+        // means the Clan or Allied unit, not the human player who now holds that commander (MIS0305 run A: the
+        // Clan wave activations resolved to nothing or to a player's unit).
+        std::shared_ptr<MCGameObject> object = FindObject(abl, partId, nullptr, true);
 
         if (object && object->GetAwake() != active)
         {
             object->SetAwake(active);
             TacticalInterface()->ActivateMech(object->PartId);
             numChanged = 1;
+        }
+
+        if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+            multiplayer != nullptr && multiplayer->CooperativeCampaign)
+        {
+            // Scripts repeat this call every tick, so log a call only when it is new for this (mission, id, result,
+            // state) or changed something, plus the 100th, 1,000th ... repeat; `time` is the script's gametime.
+            static AblDiagnosticThrottle throttle;
+            const int32_t resolvedPart = object != nullptr ? object->PartId : -1;
+            const AblDiagnosticThrottle::Key key = {static_cast<int32_t>(multiplayer->ActiveCampaignMissionInstance),
+                                                    partId, resolvedPart, active, numChanged};
+            if (throttle.ShouldLog(key, numChanged != 0))
+            {
+                LogCooperativeCampaignDiagnostic(std::format(
+                    "MCMP_IDMAP;event=set_object_active;mission={};input_part={};resolved_part={};commander={};"
+                    "active={};changed={};role={};time={:.1f};count={}",
+                    Scenario() != nullptr ? Scenario()->ScenarioScript : "<none>", partId, resolvedPart,
+                    object != nullptr ? object->GetCommanderId() : -1, active, numChanged,
+                    multiplayer->IsHost ? "host" : "guest", ActualTime, throttle.Count(key)));
+            }
         }
     }
     else
@@ -683,6 +802,63 @@ auto ExecHbVehicleId(MCAblRuntime& abl) -> MCAblTypeId
     abl.ExecExpression();
     abl.Top().Integer = -1;
     abl.GetCodeToken();
+    return MCAblTypeId::Integer;
+}
+
+auto ExecHbGetVehicleId(MCAblRuntime& abl) -> MCAblTypeId
+{
+    abl.GetCodeToken();
+    abl.GetCodeToken();
+    abl.ExecExpression();
+    const int32_t forceId = abl.Top().Integer;
+    abl.Pop();
+    abl.GetCodeToken();
+    abl.ExecExpression();
+    const int32_t groupId = abl.Top().Integer;
+    abl.Pop();
+    abl.GetCodeToken();
+    abl.ExecExpression();
+    const int32_t memberId = abl.Top().Integer;
+
+    int32_t partId = -1;
+    if (groupId >= 0 && groupId < MCCommander::MaxGroups && memberId >= 0 &&
+        memberId < MCMoverGroup::MaxMovers)
+    {
+        const std::shared_ptr<MCTeam> team = forceId == 500 ? InnerSphereTeam()
+                                              : forceId == 501 ? ClanTeam()
+                                              : forceId == 502 ? AlliedTeam()
+                                                               : nullptr;
+        if (team != nullptr)
+        {
+            for (int32_t commanderId = 0; commanderId < NumCommanders(); commanderId++)
+            {
+                const std::shared_ptr<MCCommander> commander = CommanderById(commanderId);
+                if (commander == nullptr || commander->GetTeam() != team)
+                {
+                    continue;
+                }
+
+                const std::shared_ptr<MCMover> mover = commander->GetGroup(groupId)->GetMover(memberId);
+                if (mover != nullptr)
+                {
+                    partId = mover->PartId;
+                    break;
+                }
+            }
+        }
+    }
+
+    abl.Top().Integer = partId;
+    abl.GetCodeToken();
+
+    if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        multiplayer != nullptr && multiplayer->CooperativeCampaign && partId < 0)
+    {
+        LogCooperativeCampaignDiagnostic(std::format(
+            "MCMP: authored getVehicleID unresolved force={} group={} member={} role={}", forceId, groupId,
+            memberId, multiplayer->IsHost ? "host" : "guest"));
+    }
+
     return MCAblTypeId::Integer;
 }
 
@@ -936,6 +1112,28 @@ auto ExecHbGetObjDamage(MCAblRuntime& abl) -> MCAblTypeId
     }
 
     abl.Top().Integer = static_cast<int32_t>(std::floor(damage * 100.0));
+
+    if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
+        multiplayer != nullptr && multiplayer->CooperativeCampaign)
+    {
+        // Port diagnostic (co-op, 2026-11-24 MIS0504): what a script's damage test saw on this machine. The host's
+        // script sounded the general alarm on a damaged barracks and the guest's never did. One line when an object
+        // first reads 0 and when it first reads more than 0 in a mission, then the 100th, 1,000th ... of each.
+        static AblDiagnosticThrottle throttle;
+        const int32_t percent = abl.Top().Integer;
+        const AblDiagnosticThrottle::Key key = {static_cast<int32_t>(multiplayer->ActiveCampaignMissionInstance),
+                                                object->PartId, percent > 0 ? 1 : 0, 0, 0};
+        if (throttle.ShouldLog(key))
+        {
+            LogCooperativeCampaignDiagnostic(std::format(
+                "MCMP_IDMAP;event=object_damage_read;mission={};part={};class={};percent={};damage={:.2f};role={};"
+                "time={:.1f};count={}",
+                Scenario() != nullptr ? Scenario()->ScenarioScript : "<none>", object->PartId,
+                static_cast<int32_t>(object->ObjectClass), percent, object->GetDamage(),
+                multiplayer->IsHost ? "host" : "guest", ActualTime, throttle.Count(key)));
+        }
+    }
+
     abl.GetCodeToken();
     return MCAblTypeId::Integer;
 }

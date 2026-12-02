@@ -48,6 +48,29 @@ public:
         return std::span<const float>(HotSpotPackets[gesture]).subspan(3);
     }
 
+    /// <summary>
+    /// The hot spot offsets of <paramref name="gesture"/> with the known bad retail values replaced when
+    /// <paramref name="repaired"/> and this type has any (<see cref="RepairedHotSpotPackets"/>); otherwise as read.
+    /// </summary>
+    std::span<const float> GestureHotSpots(uint32_t gesture, bool repaired) const
+    {
+        const std::vector<std::vector<float>>& packets =
+            repaired && !RepairedHotSpotPackets.empty() ? RepairedHotSpotPackets : HotSpotPackets;
+        return std::span<const float>(packets[gesture]).subspan(3);
+    }
+
+    /// <summary>
+    /// Port fix (<see cref="FixBadHotSpotData"/>): replaces the known bad hot spots of the appearance
+    /// <paramref name="hotSpotFileName"/> in <paramref name="packets"/> (laid out as <see cref="HotSpotPackets"/>, with
+    /// <paramref name="framesPerPacket"/> frames each and <paramref name="hotSpotsPerFrame"/> hot spots). The Thor (th):
+    /// the run packet's (5) hot spots 0, 1, 7 and 8 take the walk packet's (2) at the same point of the stride, when they
+    /// stand more than twice as high as the walk packet's. The Hollander (hl): packet 8's hot spot 2 at frame 1 takes
+    /// frame 0's, when it is more than 10,000 from the mech. A file with other values is left as it is.
+    /// </summary>
+    /// <returns>How many hot spot frames were replaced.</returns>
+    static int32_t RepairHotSpots(std::string_view hotSpotFileName, std::span<const uint32_t> framesPerPacket,
+                                  uint32_t hotSpotsPerFrame, std::vector<std::vector<float>>& packets);
+
     /// <summary>The outline packet of <paramref name="gesture"/> as floats (the jump and fall heights), empty where
     /// the gesture has none.</summary>
     std::span<const float> GestureOutline(uint32_t gesture) const;
@@ -123,4 +146,9 @@ public:
     std::vector<std::vector<float>> HotSpotPackets;
     /// <summary>The floats each gesture's packet holds in the file.</summary>
     std::vector<uint32_t> HotSpotPacketShippedFloats;
+    /// <summary>
+    /// <see cref="HotSpotPackets"/> with the known bad retail hot spots replaced (<see cref="RepairHotSpots"/>); empty
+    /// when this appearance has none.
+    /// </summary>
+    std::vector<std::vector<float>> RepairedHotSpotPackets;
 };
