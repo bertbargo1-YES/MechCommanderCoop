@@ -516,13 +516,13 @@ namespace
 }
 
 /// <summary>
-/// The Mad Cat A of 2026-11-19 that died on the guest and lived on the host (code review; fixed
-/// 2026-12-01). The host rolls a critical hit on a location while it still stands (CalcCriticalHit marks the space hit
-/// and hits its item), so the location's destruction a moment later passes that space over. A guest applies the host's
-/// hits as they arrive and its critical hits a frame later: it destroys the location first (every space hit) and then
-/// takes the host's critical on a space already hit. HitInventoryItem ran its "destroyed" branch whenever the item's
-/// health was 0 (since 2b69794 it stays at 0 instead of going below), so an ammunition bin exploded a second time and
-/// the pilot took 2 more wounds. The branch now runs only on the hit that destroys the component. Both orders are
+/// A Mad Cat A that died on the guest and lived on the host. The host rolls a critical hit on a location while it
+/// still stands (CalcCriticalHit marks the space hit and hits its item), so the location's destruction a moment later
+/// passes that space over. A guest applies the host's hits as they arrive and its critical hits a frame later: it
+/// destroys the location first (every space hit) and then takes the host's critical on a space already hit.
+/// HitInventoryItem ran its "destroyed" branch whenever the item's health was 0 (the port holds it at 0 instead of
+/// letting it go below), so an ammunition bin exploded a second time and the pilot took 2 more wounds. The branch now
+/// runs only on the hit that destroys the component. Both orders are
 /// replayed here on one mech of mission 1, with the bins emptied so that only the pilot's injury (AmmoExplosion's
 /// Injure(2, 1), before its damage) is measured: every order gives the same 2 wounds.
 /// </summary>

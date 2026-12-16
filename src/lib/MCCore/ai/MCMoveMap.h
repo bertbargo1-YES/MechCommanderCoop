@@ -27,12 +27,10 @@ enum class MCMineKnowledge : uint8_t
 /// A side learns of mines when one of its movers sets one off: the tiles around get a "known mines" count that raises
 /// their path cost (twofold to eightfold), so later paths go around the field unless there is no other way, and the
 /// tiles whose mines are spent draw the path. That knowledge is the whole side's and lasts the mission, so units that
-/// arrive later from elsewhere already avoid the place. In a co-op campaign the enemy keeps it per lance instead: the
-/// user wants the mines the players lay to catch the enemy ("they're supposed to wander through them", 2026-11-12),
-/// and chose "only the hit unit's own lance avoids that spot; units arriving from elsewhere know nothing"
-/// (2026-11-13). The players' side, and both sides elsewhere, keep the original's rule.
-/// The first version of this took the alignment and kept the rule for -1, read as the Inner Sphere. -1 is the Clan (a
-/// part's TeamId 1; the host log shows commander 4, team_id 1, alignment -1), so it had the sides the wrong way round.
+/// arrive later from elsewhere already avoid the place. In a co-op campaign the enemy keeps it per lance instead, so
+/// the mines the players lay catch the enemy: only the hit unit's own lance avoids that spot, and units arriving from
+/// elsewhere know nothing. The players' side, and both sides elsewhere, keep the original's rule.
+/// An alignment of -1 is the Clan (a part's TeamId 1), not the Inner Sphere.
 /// </remarks>
 constexpr MCMineKnowledge MCMineKnowledgeFor(bool cooperativeCampaign, bool onPlayersSide)
 {

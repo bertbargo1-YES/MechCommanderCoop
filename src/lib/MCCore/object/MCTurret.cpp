@@ -1037,8 +1037,7 @@ auto MCTurret::FireWeapon(std::shared_ptr<MCGameObject> target) -> void
             // Original behaviour (OB-012): the chunk goes out before the point is scattered and moved to the target,
             // so other players see the shot land at (25, 25, 0), the middle of the map. Port (co-op campaign): the
             // point is worked out first, so a guest sees a turret's missed laser or shell land by its target and not
-            // fly across the map (guest log of 2026-11-16: 28 lines MCMP_TURRET_SHOT;event=far;...;targetType=3;...;
-            // targetAt=(21,21);...;hit=0). A multiplayer match keeps the original's order.
+            // fly across the map. A multiplayer match keeps the original's order.
             const bool sendWhereItLands = MCTurretMissSentWhereItLands(
                 MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign);
 

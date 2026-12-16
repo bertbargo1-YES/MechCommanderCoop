@@ -100,7 +100,7 @@ private:
 class MCMapPings
 {
 public:
-    /// <summary>How long a ping shows: ten seconds (user, 2026-11-20).</summary>
+    /// <summary>How long a ping shows: ten seconds.</summary>
     static constexpr uint32_t LifetimeMs = 10000;
     /// <summary>The most pings shown at once.</summary>
     static constexpr size_t MaxPings = 12;

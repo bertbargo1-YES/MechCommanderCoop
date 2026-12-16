@@ -322,14 +322,14 @@ TEST_CASE("campaign mover capacity is selected before registration and scenario 
 }
 
 /// <summary>
-/// User request (2026-11-14, asked again 2026-11-15): a co-op guest's first logistics button is MAIN MENU and opens
-/// the menu over the session, where the preferences, the return and the quit work and the rest is greyed out. A guest
-/// that is ready takes its READY back first; a multiplayer match still asks to leave.
+/// A co-op guest's first logistics button is MAIN MENU and opens the menu over the session, where the preferences,
+/// the return and the quit work and the rest is greyed out. A guest that is ready takes its READY back first; a
+/// multiplayer match still asks to leave.
 /// </summary>
 TEST_CASE("campaign co-op menus: a guest's MAIN MENU opens the menu, and only preferences, return and quit work in it")
 {
     // The click (in a session, host, ready, launching, un-ready cooldown): a match asks to exit, a co-op session opens
-    // the menu, a ready guest has its READY taken back first (user, 2026-11-16).
+    // the menu, a ready guest has its READY taken back first.
     CHECK(MCLogMenuClickFor(false, false, false, false, false) == MCLogMenuClick::AskToExit);
     CHECK(MCLogMenuClickFor(false, true, true, true, true) == MCLogMenuClick::AskToExit);
     CHECK(MCLogMenuClickFor(true, true, false, false, false) == MCLogMenuClick::OpenMainMenu);
@@ -348,8 +348,8 @@ TEST_CASE("campaign co-op menus: a guest's MAIN MENU opens the menu, and only pr
 }
 
 /// <summary>
-/// User request (2026-11-16): a guest's copies of the mission's own units (the enemy's, scripted allies) are driven by
-/// the host, as its copies of the players' units are, instead of also running a second copy of their AI.
+/// A guest's copies of the mission's own units (the enemy's, scripted allies) are driven by the host, as its copies
+/// of the players' units are, instead of also running a second copy of their AI.
 /// </summary>
 TEST_CASE("campaign co-op scenario: a guest's copies of the mission's mechs and vehicles are driven by the host")
 {
@@ -404,8 +404,8 @@ TEST_CASE("logistics buttons: a button whose grey picture is its lit picture is 
 }
 
 /// <summary>
-/// User request (2026-11-17): the briefing map's lance boxes are the same with two players as with three, 1 2 3 in
-/// player 1, 2 and 3's colours; the split "S2" box of 2026-11-16 is gone.
+/// The briefing map's lance boxes are the same with two players as with three, 1 2 3 in player 1, 2 and 3's colours;
+/// there is no split "S2" box.
 /// </summary>
 TEST_CASE("campaign co-op briefing map: the lance boxes are 1 2 3 whatever the number of players")
 {
@@ -415,7 +415,7 @@ TEST_CASE("campaign co-op briefing map: the lance boxes are 1 2 3 whatever the n
 }
 
 /// <summary>
-/// The log lines added after the session of 2026-11-15/16: a guest's warps (one line a second for each unit), a
+/// The diagnostic log lines: a guest's warps (one line a second for each unit), a
 /// turret shot replayed at a target far out of range, and the clicks on a logistics screen's column of screen buttons.
 /// </summary>
 TEST_CASE("campaign co-op diagnostics: warps, far turret shots and screen button clicks are told apart")
@@ -457,7 +457,7 @@ TEST_CASE("campaign co-op diagnostics: warps, far turret shots and screen button
 }
 
 /// <summary>
-/// Session of 2026-11-16, MIS0305 lobby. The host deployed three mechs and then dragged a fourth out of the force; the
+/// The host deployed three mechs and then dragged a fourth out of the force; the
 /// original's bookkeeping moved every later drop slot's index up one by hand, and the co-op re-sort that follows then
 /// took each of those slots for the unit one place before its own. The host's JagerMech slot became the guest's
 /// Vulture: the two screens' drop weights differed by 30 tons and the host's check before launch took everyone's READY
@@ -485,8 +485,8 @@ TEST_CASE("campaign co-op lobby: a mech dragged out of the force leaves the othe
 }
 
 /// <summary>
-/// The Mech Bay's screen buttons took no clicks while its reserve list was scrolled down (both players, sessions of
-/// 2026-11-16): the rows scrolled off the top of the list are not drawn, but they were still found under the mouse,
+/// The Mech Bay's screen buttons took no clicks while its reserve list was scrolled down: the rows scrolled off the
+/// top of the list are not drawn, but they were still found under the mouse,
 /// and they lie over the buttons. Nothing of a scrolling pane is under a point outside the pane.
 /// </summary>
 TEST_CASE("logistics lists: a row scrolled out of its pane is not under the mouse")
@@ -572,9 +572,9 @@ TEST_CASE("campaign co-op scenario: a mission's train, carrier and bus blocks ar
 }
 
 /// <summary>
-/// User decisions (2026-11-21): a co-op campaign's player 2 wears the port's deep crimson with navy (120, made from
-/// the game's red-with-navy 67; before it 67, orange 64, white 114 and navy 105) and player 3 the host's gold with the port's dark forest green (119; before it the game's
-/// 17, navy with gold). The host keeps gamesys.fit's colour, and a multiplayer match is unchanged.
+/// A co-op campaign's player 2 wears the port's deep crimson with navy (120, made from the game's red-with-navy 67)
+/// and player 3 the host's gold with the port's dark forest green (119). The host keeps gamesys.fit's colour, and a
+/// multiplayer match is unchanged.
 /// </summary>
 TEST_CASE("campaign co-op colours: player 2 wears crimson with navy, player 3 gold with forest green, the host the game's")
 {
@@ -681,7 +681,7 @@ TEST_CASE("stall watch: a stopped game is reported at 2, 5, 10 and 30 seconds, t
 /// <summary>
 /// MIS0205's first eleven parts are a train's cars. The scenario put every part on the mover roster as a mover, so
 /// the host of a co-op campaign found no pilot at roster index 0 and never sent the start: both players stayed on the
-/// loading screen (seen in a test session). A train car is no mover and stays off the rosters.
+/// loading screen. A train car is no mover and stays off the rosters.
 /// </summary>
 TEST_CASE("campaign co-op rosters: a train car is a scenario part but never a rostered mover")
 {
@@ -943,7 +943,7 @@ TEST_CASE("campaign vehicle pilot outcome: the host sends the decided fate once 
 }
 
 /// <summary>
-/// MIS0401, session of 2026-11-16: Hunter's pilot died ejecting on the host (wounds 6.00) and "ejected" alive on the
+/// MIS0401: Hunter's pilot died ejecting on the host (wounds 6.00) and "ejected" alive on the
 /// guest (wounds 1.00), because a guest's pilot takes no wounds and the ejection reaches it as one bit. The host now
 /// says when a player's mech pilot dies, and the guest applies it whichever of the message and the ejection comes first.
 /// </summary>
@@ -1007,23 +1007,21 @@ TEST_CASE("campaign mech pilot outcome: the host reports a pilot's death, and a 
 }
 
 /// <summary>
-/// Build 439, MIS0402 (2026-11-16): the host withdrew truck 2116 at its exit zone and the guest's log has no line for
-/// it. Since guests' copies of the mission's own units are driven by the host they run no brain, so they never get the
+/// A truck the host withdrew at its exit zone stayed on the guest's map. Since guests' copies of the mission's own
+/// units are driven by the host they run no brain, so they never get the
 /// Withdraw order that sets the flag, and nothing else said the unit had gone. The host now says so, once for a unit.
 /// </summary>
 /// <summary>
-/// Internet session of 2026-11-19: both machines sat on the plain multiplayer session screen for 12 s while the host
-/// checked the save, it was taken for the PvP lobby, and the guest closed the game as the match was starting. The
-/// screen now says what is happening above its player list.
+/// Over the internet both machines can sit on the plain multiplayer session screen for seconds while the host
+/// checks the save, and it looks like the PvP lobby. The screen now says what is happening above its player list.
 /// </summary>
 /// <summary>
-/// Night of 2026-11-19/20: the guest's Mech Bay held one more of part 143 than the host's and the logs could not say
-/// where that began. Each machine now logs its whole stock with a checksum and every change to it.
+/// When the machines' Mech Bay stocks differ, the logs must show where that began. Each machine now logs its whole
+/// stock with a checksum and every change to it.
 /// </summary>
 /// <summary>
-/// Night of 2026-11-19/20 over a VPN: 22 of 28 refused refits were behind by exactly one revision, and the one was the
-/// guest's own request of a second before, whose answer had not come back. A guest now stamps a request ahead by its
-/// own requests still unanswered.
+/// With lag, refused refits were behind by exactly one revision, and the one was the guest's own request of a second
+/// before, whose answer had not come back. A guest now stamps a request ahead by its own requests still unanswered.
 /// </summary>
 TEST_CASE("co-op refit requests: a guest stamps a request ahead by its own unanswered ones")
 {
@@ -1399,7 +1397,7 @@ TEST_CASE("campaign co-op stock: a damaged part taken off a unit is not counted 
 
 TEST_CASE("campaign co-op stock: a weapon or equipment repaired in place takes its replacement from the shared stock")
 {
-    // In play (2026-11-21): Repair Items took a spare from the stock on the machine that clicked it, and the other
+    // Repair Items took a spare from the stock on the machine that clicked it, and the other
     // machine counted the repair as free, so one of them was a part short until the next mission's load.
     CHECK_EQ(MCCoopStockDelta(1, 1, 1, 0, true), 1);
     CHECK_EQ(MCCoopStockDelta(3, 3, 2, 0, true), 2);
@@ -1497,8 +1495,8 @@ TEST_CASE("campaign difficulty: guests adopt the host's setting for the session 
 }
 
 /// <summary>
-/// The retail PREFS.CFG says easy, so a host that never picked a difficulty played the campaign on easy (seen in a
-/// test session). A co-op host starts on regular unless the player picked the difficulty in the drop-down.
+/// The retail PREFS.CFG says easy, so a host that never picked a difficulty played the campaign on easy. A co-op
+/// host starts on regular unless the player picked the difficulty in the drop-down.
 /// </summary>
 TEST_CASE("campaign difficulty: a host that never picked one starts on regular")
 {
@@ -1709,7 +1707,7 @@ TEST_CASE("campaign tactical support is host-only and retains the authored share
 
 TEST_CASE("co-op diagnostics: a logged-once line is once per mission, not once per sitting")
 {
-    // Code review: missions reuse part numbers, so a sitting-long memory hid later missions' lines.
+    // Missions reuse part numbers, so a sitting-long memory hid later missions' lines.
     MCOncePerMission<int32_t> once;
     CHECK(once.First(1, 2048));
     CHECK(!once.First(1, 2048));
@@ -1731,7 +1729,7 @@ TEST_CASE("co-op diagnostics: a logged-once line is once per mission, not once p
 
 TEST_CASE("campaign mover update: an entry the host cannot fill is marked skipped, not the whole update stopped")
 {
-    // Code review. The marker cannot be a real status chunk: its body state (bits 0-2) and target
+    // The marker cannot be a real status chunk: its body state (bits 0-2) and target
     // type (bits 5-7) would both be 7, and the largest of either is 5 (getting up) and 4.
     CHECK(MCIsSkippedCampaignMoverStatus(MCMPCampaignMoverSkippedStatus));
     CHECK((MCMPCampaignMoverSkippedStatus & 7u) > MCNetBodyState::GettingUp);
@@ -1789,7 +1787,7 @@ namespace
 
 TEST_CASE("campaign co-op: the host's option makes the mission's Clan airstrikes the players' artillery")
 {
-    // -coop-enemy-player-strikes: the mission's commanders (3-5) get the players' kind, as before package 460.
+    // -coop-enemy-player-strikes: the mission's commanders (3-5) get the players' kind.
     for (const int32_t type : {4, 5, 6})
     {
         MCTest::Scope scope(std::format("type {}", type));
@@ -1809,7 +1807,7 @@ TEST_CASE("campaign co-op: the host's option makes the mission's Clan airstrikes
 TEST_CASE("campaign co-op: the host's launch options reach a guest in the difficulty message")
 {
     RestoreHostLaunchOptions restore;
-    // The options take a byte that was reserved: the message keeps its size (protocol 24).
+    // The options take a byte that was reserved: the message keeps its size.
     static_assert(sizeof(MCMPCampaignDifficultyMessage) == 0xc);
     CooperativeBaseDropZonesOn = false;
     CooperativeEnemyPlayerStrikesOn = false;
@@ -2506,7 +2504,7 @@ TEST_CASE("campaign co-op shop: only the host buys; guests see the markets and b
     CHECK(CampaignPurchaseAllowed(MCCampaignPurchaseKind::Vehicle, true));
     CHECK(CampaignPurchaseAllowed(MCCampaignPurchaseKind::Pilot, true));
     CHECK(CampaignPurchaseAllowed(MCCampaignPurchaseKind::Component, true));
-    // Guests buy nothing (user decision 2026-12-01; pilots and components were theirs to buy before).
+    // Guests buy nothing.
     CHECK(!CampaignPurchaseAllowed(MCCampaignPurchaseKind::Mech, false));
     CHECK(!CampaignPurchaseAllowed(MCCampaignPurchaseKind::Vehicle, false));
     CHECK(!CampaignPurchaseAllowed(MCCampaignPurchaseKind::Pilot, false));
@@ -3233,7 +3231,7 @@ TEST_CASE("network: a co-op hit on a plain terrain object names the object, not 
     CHECK(MCPlainTerrainHitNamesItsObject(true));
     CHECK(!MCPlainTerrainHitNamesItsObject(false));
 
-    // The object the host hit at 22:27:17 in that session: part 53696, block 15, vertex 200, item 0.
+    // A plain terrain object: part 53696, block 15, vertex 200, item 0.
     const auto object = std::make_shared<MCBattleMech>();
     object->ObjectClass = MCObjectClass::TerrainObject;
     object->PartId = 53696;
@@ -3767,7 +3765,7 @@ TEST_CASE("network: a critical hit on an empty critical space hits no item")
 }
 
 /// <summary>
-/// A mech the host takes as salvage in a co-op campaign loses its sensor (user decision: its pilot was killed in the
+/// A mech the host takes as salvage in a co-op campaign loses its sensor (its pilot was killed in the
 /// head or ejected): the item is destroyed and the critical spaces it sits in read as hit, which is what the salvage
 /// list and the salvaged mech's profile go by. Nothing else is touched.
 /// </summary>
@@ -3816,7 +3814,7 @@ TEST_CASE("salvage: a mech taken as salvage has its sensor destroyed, in the ite
 
 /// <summary>
 /// A co-op guest wakes its copy of a mech the host powered up, read from the host's status chunks: parked (shut down)
-/// and then standing or moving. MIS0401 (2026-11-22): the host woke the Masakari when the APC reached it, and the
+/// and then standing or moving. In MIS0401 the host woke the Masakari when the APC reached it, and the
 /// guest's own copy of the script never did.
 /// </summary>
 TEST_CASE("co-op wake-up: a guest wakes its copy when the host's goes from parked to standing or moving")
@@ -3885,7 +3883,7 @@ TEST_CASE("co-op falls: the host reports a mech on the ground as getting up as s
 /// <summary>
 /// A guest's copy of a mech goes down when the host's is on the ground and gets up when the host's starts to, wherever
 /// the copy is on its path (the original took both only at the end of a path, so a mech knocked down while it walked
-/// or stood never fell on a guest: seen in a test session). While it is down, or on its way down or up, its path waits.
+/// or stood never fell on a guest). While it is down, or on its way down or up, its path waits.
 /// </summary>
 TEST_CASE("co-op falls: a guest's copy goes down with the host's and gets up with it")
 {

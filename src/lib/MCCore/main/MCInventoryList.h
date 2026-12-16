@@ -75,8 +75,7 @@ struct MCLogInventoryItem : std::enable_shared_from_this<MCLogInventoryItem>
 /// A weapon or equipment (<paramref name="repairTakesStock"/>) repaired in place takes a copy too: the Mech Bay's
 /// Repair Items replaces each damaged copy with one from the stock (<c>MCMechRepairBlock::RepairItems</c>). For those
 /// the stock moves by the change in undamaged copies, which gives the same answer as the rules above and charges a
-/// repair. Until 2026-11-21 a repair was counted as free here, so the machine that repaired was one copy short of the
-/// others until the next mission's load (in play: part 16 on the guest's Mad Cat, part 13 on the host's units).
+/// repair (counted as free, the machine that repaired was one copy short of the others until the next mission's load).
 /// Other parts (the engine, internals) are repaired without the stock.
 /// </remarks>
 constexpr int32_t MCCoopStockDelta(int32_t oldCopies, int32_t newCopies, int32_t oldDamaged, int32_t newDamaged,

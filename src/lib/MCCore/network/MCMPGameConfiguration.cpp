@@ -28,8 +28,8 @@ MPGameConfiguration GameConfiguration;
 namespace
 {
     /// <summary>How long the host waits for every guest to say it has the mission file.</summary>
-    // 30 s (it was 15): a guaranteed message that is not acknowledged goes again 1.5, 4.5, 9, 15 and 22.5 s after
-    // its first try, and an internet start of 2026-11-19 took 12 s; the notice on the session screen says 30.
+    // 30 s: a guaranteed message that is not acknowledged goes again 1.5, 4.5, 9, 15 and 22.5 s after its first try,
+    // and an internet start can take 12 s; the notice on the session screen says 30.
     constexpr uint32_t FileReportTimeoutMs = 30000;
 
     /// <summary>What a mission file says about its own settings.</summary>
@@ -160,8 +160,7 @@ namespace
 
     /// <summary>
     /// Port diagnostic: one line for each step of the host's configured match start, with the milliseconds since the
-    /// guests were asked for the file. Session of 2026-11-19 (internet): a guest sat on the session screen for 12 s
-    /// before the match began, one resend short of the 15 s give-up, and nothing recorded where the time went.
+    /// guests were asked for the file, to show where a slow start's time went.
     /// </summary>
     void LogStartStep(std::string_view step, std::string_view detail = {})
     {
@@ -333,9 +332,9 @@ namespace
             const std::string& mission = GameConfiguration.Mission;
             const std::string& scenario = GameConfiguration.CampaignScenario;
 
-            // The retail PREFS.CFG says easy, and a host that never picked a difficulty played the campaign on it
-            // (test session, 2026-11-14: "sent host difficulty=0"). Such a host starts on regular; one that picked
-            // a difficulty keeps it. Before the mech bay, so the first announcement to the guests carries it.
+            // The retail PREFS.CFG says easy, and a host that never picked a difficulty played the campaign on it.
+            // Such a host starts on regular; one that picked a difficulty keeps it. Before the mech bay, so the first
+            // announcement to the guests carries it.
             const int32_t difficultyBefore = GameDifficulty;
             if (UseRegularDifficultyUnlessChosen())
             {
@@ -632,9 +631,8 @@ void MPBeginConfiguredMatch()
     // Port fix: wait until every other player is in the all-players group. The question below goes to that group, and a
     // guest joins it only after it has its player number and this host's set-up message. Over a VPN the host's screen
     // saw the player in the session and asked half a second to a second before the guest was in the group: the guest
-    // was not asked at all, nothing repeated the question, and the host gave up (host logs of 2026-11-19 and 20:
-    // "inquiry-sent" with no "file-report", no repeat lines; guest logs: no "inquiry-received"). The start begins on a
-    // later refresh of this screen, when the group is complete.
+    // was not asked at all, nothing repeated the question, and the host gave up. The start begins on a later refresh of
+    // this screen, when the group is complete.
     {
         std::vector<uint32_t> others;
 

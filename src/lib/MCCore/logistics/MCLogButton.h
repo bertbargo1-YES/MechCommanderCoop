@@ -8,7 +8,7 @@
 /// each palette index of a lit picture, the index the grey picture holds most often at the same pixel. It makes a grey
 /// picture for a button whose own is not grey: the retail main menu's EXPANSION CAMPAIGN button names a "grey"
 /// picture (mm_xbn00.tga) that is its lit picture pixel for pixel, as the game never disabled it, so a co-op guest saw
-/// the button lit although it did nothing (session of 2026-11-15/16 on package 0.2.1.421).
+/// the button lit although it did nothing.
 /// </summary>
 class MCGreyLook
 {

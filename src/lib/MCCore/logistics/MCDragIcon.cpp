@@ -33,8 +33,8 @@ auto MCDragIcon::Display() -> void
         return;
     }
 
-    // Port (co-op diagnostic): an icon on show with nothing holding the grab is a drag no row can put down (looked for
-    // since icons stuck to the cursor on host and guest, 2026-11-22; cause not known). Said once per icon.
+    // Port (co-op diagnostic): an icon on show with nothing holding the grab is a drag no row can put down (an icon
+    // stuck to the cursor). Said once per icon.
     if (!LeftBehindLogged && GuiSystem().GrabbedObject() == nullptr)
     {
         LeftBehindLogged = true;

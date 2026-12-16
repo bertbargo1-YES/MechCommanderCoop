@@ -106,8 +106,7 @@ public:
     /// as it scrolls, and a row scrolled out of the pane is not drawn but was still found under the mouse wherever
     /// it lay. In the Mech Bay the reserve list's rows scrolled off its top lie over the screen buttons (main menu,
     /// briefing, purchasing, Mech Bay), so with a reserve long enough to scroll those buttons took no clicks until
-    /// the list was scrolled back (guest log of 2026-11-16, MIS0305: 52 lines <c>tab click not delivered ...
-    /// window=[class MCMechInventoryBlock at (8, 33) 173x43 shown=true]</c>).
+    /// the list was scrolled back.
     /// </summary>
     std::shared_ptr<MCGuiObject> FindObject(int32_t xPos, int32_t yPos) override;
     /// <summary>

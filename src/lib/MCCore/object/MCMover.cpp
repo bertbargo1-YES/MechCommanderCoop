@@ -1363,7 +1363,7 @@ auto MCMover::IsRevealed() -> int
 
     // Port fix: a mover that does not exist yet (an authored part with Exists 0, such as MCX0301's dormant Clan Elite
     // mechs, which still have an icon on the mech bar) has no position, and the original read through it: centring the
-    // camera on its icon crashed the host (run M).
+    // camera on its icon crashed the host.
     if (position == nullptr)
     {
         return 0;
@@ -1476,9 +1476,9 @@ auto MCMover::Disable(uint32_t cause) -> void
 
             auto addCampaignSalvage = [&]
             {
-                // Co-op (user decision 2026-11-15): salvage comes without a working sensor. The sensor was listed on
-                // a guest and not on the host whenever the host's copy lost it after the salvage state had gone out
-                // (test session, MIS0102). Destroyed here, before the list is built and the state is sent, it is
+                // Co-op: salvage comes without a working sensor. The sensor was listed on
+                // a guest and not on the host whenever the host's copy lost it after the salvage state had gone out.
+                // Destroyed here, before the list is built and the state is sent, it is
                 // off both lists and the salvaged mech arrives with it destroyed.
                 if (cooperativeHost)
                 {

@@ -78,8 +78,7 @@ auto DrawCooperativeLanceBadge(const MCPane& target, int32_t badgeLeft, int32_t 
         return;
     }
 
-    // Lance n is numbered n + 1 in player n + 1's colour, with two players as with three (user request, 2026-11-17:
-    // "I want the briefing deployment map icons to be the same for 2 players as it is for 3 players").
+    // Lance n is numbered n + 1 in player n + 1's colour, with two players as with three.
     const uint8_t color = colors[static_cast<size_t>(lance)];
     // The zone is marked by the owner's numbered box alone (no cross, no separate point box).
     constexpr int32_t badgeSize = MCCoopMapBadges::BoxSize;

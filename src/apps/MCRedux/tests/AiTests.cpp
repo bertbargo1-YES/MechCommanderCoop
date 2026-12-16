@@ -684,7 +684,7 @@ TEST_CASE("move chunk: a co-op host keeps the chunk at a mover whose path step i
     vehicle->SetPilot(pilot);
     const MCMovePath noNextLeg;
 
-    // The VonLuckners of 2026-11-24 (MIS0504): the step being driven at lies 16 cells east of the vehicle.
+    // The VonLuckners of MIS0504: the step being driven at lies 16 cells east of the vehicle.
     MCMovePath farPath;
     farPath.SetNumSteps(1);
     SetPathCell(farPath, tiny, 0, 4, 20, 2);

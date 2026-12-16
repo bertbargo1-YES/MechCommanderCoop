@@ -505,7 +505,7 @@ auto MCGenericScreen::ShowGuiWindow(bool show) -> void
         }
         else if (MCLogistics::InCooperativeSession())
         {
-            // A guest's menu over the session (user request): the preferences (with the controls; the difficulty
+            // A guest's menu over the session: the preferences (with the controls; the difficulty
             // stays the host's), the return to the game and the quit, which asks first. Everything else is the host's
             // or would end the session, and is greyed out.
             for (int32_t index = 1; index < NumElements(); ++index)

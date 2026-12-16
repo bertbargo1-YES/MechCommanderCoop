@@ -612,7 +612,7 @@ auto MCMechRepairBlock::HandleEvent(MCGuiEvent& event) -> void
     if (0 < localX && localX < 100 && 0x1c < localY && localY < 0x6d && Mech()->PilotIndex >= 0 && warrior == nullptr)
     {
         // Port: an index that names no pilot. Picking it up read the missing pilot's voice and ended the game
-        // (in play, 2026-11-20: the host's Atlas W at index 1 of a shorter list, after one pilot was put in two mechs).
+        // (one pilot put in two mechs left an index past the end of a shorter list).
         LogCooperativeCampaignDiagnostic(std::format(
             "MCLogistics: Mech Bay pilot pick-up refused stableId={} profile={}: pilot index {} names no pilot",
             Mech()->CooperativeMechID, Mech()->FileName, Mech()->PilotIndex));

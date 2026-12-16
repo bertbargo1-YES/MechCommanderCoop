@@ -266,7 +266,7 @@ void MCSessionManager::RTProcessApplicationMessage(std::shared_ptr<MCFidpMessage
     {
         // Port diagnostic: a guaranteed message that reaches a lobby-launched machine (-host / -join) before it has its
         // player number is let go, and the sender sends it again 1.5 s later, then 3, 4.5 and 6 s after that. The
-        // first, and every tenth, is logged (session of 2026-11-19: a co-op start that took 12 s of its 15).
+        // first, and every tenth, is logged.
         static uint32_t dropped = 0;
 
         if (dropped++ % 10 == 0)
@@ -389,10 +389,10 @@ void MCSessionManager::RTHandleNewGuaranteedMessage(std::shared_ptr<MCFidpMessag
 
     // Port fix: the original took 0x28 guaranteed messages from one sender in a receive pass and let the rest go; the
     // sender sent each again 1.5 seconds later (its resend delay). A co-op player's ready-up sends the host's whole
-    // force as unit profiles, about ten messages each, so a force of five or more units lost its tail: the guest's log
-    // of 2026-11-16 shows the host's READY (the last message of the burst) arriving 1.5 s late four times and 2.75 s
-    // late once, and never when only one unit went. A full verify is sent now and the next one started, so every message
-    // of the pass is kept (an ordinary verify, which the receiving end reads whatever its count).
+    // force as unit profiles, about ten messages each, so a force of five or more units lost its tail, and the host's
+    // READY (the last message of the burst) reached the guest 1.5 s late. A full verify is sent now and the next one
+    // started, so every message of the pass is kept (an ordinary verify, which the receiving end reads whatever its
+    // count).
     if (verify.Count >= 0x28)
     {
         SendPlainMessage(player.Id, LinkupBytes(verify, verify.WireSize()));

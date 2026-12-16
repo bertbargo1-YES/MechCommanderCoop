@@ -655,10 +655,8 @@ auto MCLogistics::InCooperativeSession() -> bool
 namespace
 {
     /// <summary>
-    /// Diagnostic (co-op): a change of logistics screen. Both players had trouble getting from the Mech Bay to the
-    /// briefing screen (session of 2026-11-15/16) and the logs held only the six times the main menu opened there;
-    /// with this line and <see cref="MCLogistics::LogTabClick"/> a log tells a click that did nothing from one that
-    /// went somewhere else.
+    /// Diagnostic (co-op): a change of logistics screen. With this line and <see cref="MCLogistics::LogTabClick"/> a
+    /// log tells a click that did nothing from one that went somewhere else.
     /// </summary>
     void LogCoopScreenChange(int32_t fromState, int32_t toState, bool animate)
     {
@@ -704,9 +702,8 @@ auto MCLogistics::LogUndeliveredTabClick(int32_t xPos, int32_t yPos, MCGuiObject
         return;
     }
 
-    // The window that took the click, by its class and place: the user's account (2026-11-16) is that the screen
-    // buttons "had no reaction" while the Mech Bay's rows still took clicks, which is what a window lying over the
-    // buttons, or one holding the mouse, would do.
+    // The window that took the click, by its class and place: a screen button that does not react while the Mech Bay's
+    // rows still take clicks means a window lying over the buttons, or one holding the mouse.
     const std::string window =
         target == nullptr ? std::string("none")
                           : std::format("{} at ({}, {}) {}x{} shown={}", typeid(*target).name(), target->GlobalX(),

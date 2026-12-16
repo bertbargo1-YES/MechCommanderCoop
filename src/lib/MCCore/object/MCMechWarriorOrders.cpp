@@ -559,7 +559,7 @@ auto MCMechWarrior::OrderJumpToPoint(int unitOrder, int setTacOrder, MCOrderOrig
     const float jumpRange = mover->GetJumpRange();
 
     // Diagnostic (co-op): a jump this order silently drops (too far from where the mech stands now, or onto a blocked
-    // cell) leaves the mech standing; a queued jump that "never happened" (MIS0404, session of 2026-11-16) could not be
+    // cell) leaves the mech standing; a queued jump that never happened could not be
     // told from one that was never given.
     const auto logRefused = [&](std::string_view why)
     {

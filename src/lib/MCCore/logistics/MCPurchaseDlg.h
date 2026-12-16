@@ -3,7 +3,7 @@
 #include "logistics/MCLogDialogBox.h"
 
 /// <summary>
-/// Port fix (co-op, code review): whether the OK of a buy/sell box still stands when it is
+/// Port fix (co-op): whether the OK of a buy/sell box still stands when it is
 /// pressed. The box tests the wallet when it opens and when its arrows are used, never at OK. Nothing can change the
 /// wallet while the box is open in single player; in a co-op campaign a guest's repair bill can, and the host's
 /// purchase then took the shared wallet below zero. A buy (even <paramref name="purchaseType"/>) the wallet no longer
@@ -16,7 +16,7 @@ constexpr bool MCPurchaseStillCovered(bool cooperativeCampaign, int32_t purchase
 }
 
 /// <summary>
-/// Port fix (co-op, code review): how many of a spare part a sale takes, given the
+/// Port fix (co-op): how many of a spare part a sale takes, given the
 /// <paramref name="quantity"/> chosen in the box and the <paramref name="count"/> in stock when OK is pressed. The box
 /// opens with the count of that moment as its limit; a guest's refit can take the part while the box is open, and the
 /// sale then drove the host's count below zero (the guests refused the sale and kept theirs). Never more than is left.

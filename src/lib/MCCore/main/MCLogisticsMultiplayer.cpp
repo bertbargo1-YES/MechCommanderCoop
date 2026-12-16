@@ -73,9 +73,9 @@ void LogCooperativeCampaignDiagnostic(std::string_view message)
 {
     SDL_Log("%.*s", static_cast<int>(message.size()), message.data());
 
-    // Port fix (code review): the file stays open between lines. It used to be opened, appended to
+    // Port fix: the file stays open between lines. It used to be opened, appended to
     // and closed for every line: about 180 microseconds a line on a fast PC, with up to 370 lines in one second of a
-    // fight (session of 2026-11-30) and more on a slow disk or under a virus scanner that checks every close. Each line
+    // fight and more on a slow disk or under a virus scanner that checks every close. Each line
     // is still handed to the system at once, so a crash loses none. The file is opened again when the user folder
     // changes. Never destroyed: a line may be written while the program's statics are going away.
     struct DiagnosticFile
@@ -999,8 +999,8 @@ auto MCLogistics::ValidateCooperativeCampaignDeployment() const -> bool
                 {
                     Ticker->SetString("Each player must deploy in their own drop slots.");
                 }
-                // Every refusal below is logged: this one took both players' READY back seven times in one lobby
-                // (session of 2026-11-16, MIS0305) and the log held nothing but the READY lines.
+                // Every refusal below is logged: a refusal takes every player's READY back, and without a
+                // line the log holds nothing but the READY lines.
                 LogCooperativeCampaignDiagnostic(std::format(
                     "MCLogistics: host rejected scenario preparation (the host's slot {}:{} holds index {} {}: {} "
                     "stableId={} owner={} host={} ownsSlot={} remoteUnitThere={})",
@@ -2231,8 +2231,7 @@ namespace
         {
             unitPane->SetScrollPos(static_cast<float>(scrollOffset) / static_cast<float>(rows->Height()) * 100.0f);
         }
-        // Port: the pilot list too, which showed a pilot another player had just taken as still free (in play,
-        // 2026-11-20: the host put LYNX in a second mech 0.8 s after the guest's request took it). Not while a pilot
+        // Port: the pilot list too, which showed a pilot another player had just taken as still free. Not while a pilot
         // row is in hand: that row holds the grab, and its drop checks and rebuilds.
         if (logistics.CurrentInvTab == 1 && !MCPilotInventoryBlock::DragActive())
         {
@@ -3466,7 +3465,7 @@ auto MCLogistics::RequestCampaignPurchase(MCCampaignPurchaseKind kind, std::stri
 
     if (!CampaignPurchaseAllowed(kind, false))
     {
-        // Guests buy nothing (user decision 2026-12-01): the host buys, then assigns. OpenPurchaseDialog already
+        // Guests buy nothing: the host buys, then assigns. OpenPurchaseDialog already
         // refuses a guest's buy; a confirmation that still gets here is consumed with no request.
         LogCooperativeCampaignDiagnostic(std::format(
             "MCLogistics: guest purchase refused locally kind={} item={} quantity={} (only the host buys)",

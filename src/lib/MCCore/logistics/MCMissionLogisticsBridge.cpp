@@ -762,7 +762,7 @@ namespace MCMissionLogisticsBridge
         if (MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign)
         {
             // The local player is already gone when the host dropped the session and the mission is ending for that
-            // reason (run L: a guest dereferenced it here); the mech then goes to the host's slot.
+            // reason (a guest dereferenced it here); the mech then goes to the host's slot.
             const std::shared_ptr<MCFidpPlayer> localPlayer =
                 MultiPlayer()->SessionManager != nullptr ? MultiPlayer()->SessionManager->MyPlayer() : nullptr;
             const std::vector<uint32_t> teammates =

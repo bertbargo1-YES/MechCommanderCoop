@@ -17,11 +17,11 @@ inline constexpr std::array<int32_t, 8> ArtilleryTypeTable = {249, 248, 250, 516
 /// <summary>
 /// Whether <see cref="CallArtillery"/> makes a Clan strike type (4-6) the Inner Sphere's (0-2). The original does so in
 /// every multiplayer game. In a co-op campaign a strike called by the mission's own commanders (3-5, the scripted
-/// enemy and allies) keeps its own kind, as in single player (user request, 2026-11-17: MIS0505's script calls the
-/// Clan's airstrike, and co-op dropped the players' 20-a-hit artillery instead of the 5-a-hit airstrike). The players'
+/// enemy and allies) keeps its own kind, as in single player (MIS0505's script calls the Clan's airstrike, which a
+/// multiplayer game turns into the players' 20-a-hit artillery instead of the 5-a-hit airstrike). The players'
 /// own strikes are Inner Sphere (0-3) and are not affected. The host's launch option
-/// <paramref name="enemyUsesPlayerStrikes"/> (-coop-enemy-player-strikes, user request 2026-11-25) brings back the
-/// earlier co-op behaviour: the mission's own Clan strikes become the players' artillery too.
+/// <paramref name="enemyUsesPlayerStrikes"/> (-coop-enemy-player-strikes) brings back the multiplayer behaviour:
+/// the mission's own Clan strikes become the players' artillery too.
 /// </summary>
 constexpr bool MCArtilleryUsesInnerSphereStrike(bool multiplayer, bool cooperativeCampaign, int32_t commanderId,
                                                 int32_t strikeType, bool enemyUsesPlayerStrikes = false)

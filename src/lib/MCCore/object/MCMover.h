@@ -482,13 +482,12 @@ public:
     int32_t WarpsSinceLog = 0;
     /// <summary>
     /// Port (co-op diagnostic): a guest's copy of this mover was more than WarpFactor from the first step of the
-    /// host's move chunk and is put there. The players saw units jump about constantly (session of 2026-11-15/16,
-    /// the ambulance and Mobile HQ missions) and no log line told which units, how far or how often. One MCMP_WARP
+    /// host's move chunk and is put there, so a log tells which units jump about, how far and how often. One MCMP_WARP
     /// line per mover a second at most (<see cref="MCNetWarpLogDue"/>), with the warps since the line before:
     /// <paramref name="distance"/> is how far off it was, <paramref name="to"/> where it is put, and control is 2
     /// for a unit this machine's own AI drives (the enemy's, on a guest) and 3 for one the network drives.
     /// <paramref name="hostStepMoved"/> (<see cref="NetChunkStepMoved"/>) tells a copy that wandered off (small) from
-    /// a start step that itself leapt (large): the user saw both sides' mechs "teleport drastically" at times.
+    /// a start step that itself leapt (large).
     /// </summary>
     void LogNetWarp(float distance, const MCVector3D& to, float hostStepMoved);
     /// <summary>

@@ -194,11 +194,11 @@ auto MCBattleMech::HitInventoryItem(int32_t itemIndex, int setupOnly) -> int
     // again (a second critical on the same space, then its limb being blown off) wrapped to 255 and no longer read
     // as damaged or destroyed, so the payload list showed it in its normal colour. It stays at 0.
     //
-    // Port fix (code review): in the original that second hit took the health below 0, so neither
+    // Port fix: in the original that second hit took the health below 0, so neither
     // the "disabled" nor the "destroyed" branch below ran again. With the health held at 0 both ran on every further
     // hit: a destroyed ammunition bin exploded again and the pilot took 2 more wounds each time (the bin is empty, so
     // nothing else). A guest replays the host's critical hits after it has already destroyed the location, so its
-    // copy's pilot died while the host's lived (the Mad Cat A of 2026-11-19). The branches run only on the hit that
+    // copy's pilot died while the host's lived. The branches run only on the hit that
     // changes the component.
     const bool wasIntact = item.Health > 0;
 

@@ -47,8 +47,8 @@ inline constexpr int32_t AmmoWithBonus(int32_t amount, int32_t percent)
 /// <summary>
 /// The faster fire, in percent, of a pilot-required company vehicle: each weapon recycles in that much less time
 /// (a 15 percent faster rate is a recycle time divided by 1.15). Vehicles with a campaign pilot only. Deliberately
-/// modest: the vehicles are a sidearm to the mechs, not a replacement for them. Lowered from 20 to 15 after run P: the
-/// Condor's large pulse laser fired very quickly for a cheap tank (the user's value).
+/// modest: the vehicles are a sidearm to the mechs, not a replacement for them (at 20 the Condor's large pulse laser
+/// fired very quickly for a cheap tank).
 /// </summary>
 inline constexpr int32_t CampaignVehicleFireRatePercent = 15;
 

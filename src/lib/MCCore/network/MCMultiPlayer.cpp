@@ -694,7 +694,7 @@ int32_t MCMultiPlayer::AddWeaponHitChunk(MCGameObject& target, MCWeaponShotInfo&
             chunk.Cause, chunk.HitLocation, chunk.Refit, mover.WeaponEffectiveness, mover.MaxWeaponEffectiveness,
             pilot != nullptr ? pilot->Wounds : -1.0f, pilot != nullptr ? mover.GetTotalEffectiveness() : -1.0f,
             // Where the host has the unit as it is hit: with the guest's "at" on its mover-hit-receive line for the
-            // same hit, the two machines' places for one unit at one moment (the logs held no positions at all).
+            // same hit, the two machines' places for one unit at one moment.
             mover.GetPosition().X, mover.GetPosition().Y));
     }
 

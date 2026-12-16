@@ -56,7 +56,7 @@ namespace MCNetBodyState
     inline constexpr uint32_t FallenBackward = 3;
     inline constexpr uint32_t FallenForward = 4;
     /// <summary>
-    /// Port (co-op campaign, protocol 18): on the ground and getting up. The original says "fallen" until the stand-up
+    /// Port (co-op campaign): on the ground and getting up. The original says "fallen" until the stand-up
     /// has played out, so a guest began its own a whole animation late.
     /// </summary>
     inline constexpr uint32_t GettingUp = 5;
@@ -79,7 +79,7 @@ constexpr bool MCIsFallenStateGesture(int32_t gesture)
 /// chunk (<paramref name="before"/>, -1 for none yet) and this one's (<paramref name="now"/>): parked (shut down) and
 /// now standing or moving. An authored inactive mech starts in its FIT gesture and then parks (the power-down plays
 /// standing, then parked), which is not a power-up. A guest's own copy of the mission script woke such a mech only
-/// when its own, approximate copies met the script's test (MIS0401, 2026-11-22: the host woke the Masakari when the
+/// when its own, approximate copies met the script's test (in MIS0401 the host woke the Masakari when the
 /// APC reached it, the guest never did, and its shut-down copy jumped after the host's).
 /// </summary>
 constexpr bool MCNetHostPoweredUp(int32_t before, uint32_t now)
@@ -160,8 +160,8 @@ inline float MCFlatDistance(float dx, float dy)
 /// <summary>
 /// Port (co-op diagnostic): whether a shot a guest replays for a turret is worth an MCMP_TURRET_SHOT log line: its
 /// target is <paramref name="distance"/> away, more than a quarter past the weapon's longest range
-/// <paramref name="maxRange"/> (a guest saw turret lasers fly across the map, session of 2026-11-15/16, MIS0303, and
-/// nothing in its log spoke of turrets). The host's turret fired at something in range, so a target that far off
+/// <paramref name="maxRange"/> (turret lasers flying across a guest's map). The host's turret fired at something in
+/// range, so a target that far off
 /// means this machine has it somewhere else.
 /// </summary>
 constexpr bool MCTurretShotIsFar(float distance, float maxRange)

@@ -58,9 +58,7 @@ namespace
 
     /// <summary>
     /// Port (co-op diagnostic): logs a fall, or the end of one, as the status chunk carries it: "sent" on the host as
-    /// its mech goes down or is up again, "received" on a guest with what its own copy is doing then. Nothing in the
-    /// logs showed either, and falls are what the players saw differ (test session, 2026-11-14: enemy mechs down
-    /// on the host and standing on the guest; a player's mech up on the host while the guest's still lay there).
+    /// its mech goes down or is up again, "received" on a guest with what its own copy is doing then.
     /// </summary>
     void LogNetBodyState(MCBattleMech& mech, std::string_view event)
     {
@@ -483,9 +481,7 @@ auto MCBattleMech::NetUpdateMovement() -> void
 
     // Port (co-op guest): a fall, and the getting up from one, are taken from the host as it reports them, wherever
     // this copy is on its path. The original took them only at the end of a path (above): a mech knocked down while it
-    // walked or stood never went down here, and one on the ground got up a whole stand-up animation after the host's
-    // (test session: enemy mechs down on the host and standing on the guest; Hunter up and jumping on the host
-    // while the guest's still lay there).
+    // walked or stood never went down here, and one on the ground got up a whole stand-up animation late.
     if (TakeHostFall())
     {
         return;
@@ -779,7 +775,7 @@ auto MCBattleMech::HandleStatusChunk(int32_t updateAge, uint32_t chunk) -> int32
 
     // Port (co-op guest): the host's copy of this mech powered up (its chunks went from parked to standing or moving)
     // while this copy was never woken: this machine's own copy of the mission script did not see what woke it on the
-    // host (MIS0401, 2026-11-22: the host woke the Masakari when the APC reached it, the guest never did, and its
+    // host (MIS0401: the host woke the Masakari when the APC reached it, the guest never did, and its
     // shut-down copy jumped after the host's for the rest of the mission). Wake it here as setobjectactive would; the
     // start-up below then follows the host's copy as it stands.
     if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
@@ -800,7 +796,7 @@ auto MCBattleMech::HandleStatusChunk(int32_t updateAge, uint32_t chunk) -> int32
     // Port (co-op guest): the host's copy of this mech stands (body state 1) while this one is still shut down. A
     // unit the host's scripts run gets its power-up order on the host only; a guest started one up only once it was
     // given a path, so a unit that was woken and then stood where it was (Falcon's Hunchback IIC in MIS0201) stayed
-    // shut down on a guest for the whole mission (guest log: disabled with previousStatus=5, host previousStatus=0).
+    // shut down on a guest for the whole mission.
     // Not for a player's own unit (NetPlayerId >= 0): its power orders reach every machine as orders.
     if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
         multiplayer != nullptr && multiplayer->CooperativeCampaign && !multiplayer->IsHost && NetPlayerId < 0 &&

@@ -395,8 +395,8 @@ TEST_CASE("results: skill-ups spend a rank's worth of points per rank")
 
 /// <summary>
 /// A mission can list a pilot's callsign twice: the company's pilot in its unit and an authored pilot in none. The
-/// host's results for the callsign go to the one in a unit, which is the one the results screen shows (seen in a
-/// test session: they went to the first, and a guest's screen kept its own figures for HUNTER).
+/// host's results for the callsign go to the one in a unit, which is the one the results screen shows (they went to
+/// the first, and a guest's screen kept its own figures).
 /// </summary>
 TEST_CASE("results: the host's results for a callsign go to the pilot that is in a unit")
 {
@@ -418,7 +418,7 @@ TEST_CASE("results: the host's results for a callsign go to the pilot that is in
     CHECK_EQ(MCCampaignResultsPilot(std::span<const bool>{}), -1);
 
     // A mission's stand-in for the player's force is a placeholder mech with no part id, and its pilot sits in it
-    // (seen in a test session: FALCON's results went to the stand-in of MIS0203, part=-1). Only a unit in play counts.
+    // (FALCON's results went to the stand-in of MIS0203). Only a unit in play counts.
     CHECK(!MCCampaignResultsUnitInMission(-1));
     CHECK(!MCCampaignResultsUnitInMission(0));
     CHECK(MCCampaignResultsUnitInMission(512));

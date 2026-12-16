@@ -233,10 +233,8 @@ namespace
 
     /// <summary>
     /// Port diagnostic (co-op host): every thirty seconds of the mission, one line for each mover on the map (the
-    /// players' units too): where it is, how far it has moved since the last line, its state and its path. The
-    /// 2026-11-16 session reported enemy mechs standing still for most of a fight (MIS0404), others walking to the far
-    /// end of the map, and a player's mech not following its queued waypoints, and the log held only the positions at
-    /// which units were hit, so none of them could be confirmed or ruled out.
+    /// players' units too): where it is, how far it has moved since the last line, its state and its path, so a log
+    /// shows units that stand still, wander off or do not follow their queued waypoints.
     /// </summary>
     void LogCooperativeMoverTrack()
     {
@@ -296,8 +294,7 @@ namespace
             hasLast[slot] = true;
             const std::shared_ptr<MCMechWarrior> pilot = mover->GetPilot();
             const MCMovePath* path = pilot != nullptr ? &pilot->GetMovePath() : nullptr;
-            // The body's facing and, for a ground vehicle, its turret's angle from the body (the 2026-11-16 session's
-            // LRM carriers pointed different ways on the host's screen and the guest's).
+            // The body's facing and, for a ground vehicle, its turret's angle from the body.
             const float turret = CooperativeTrackTurret(*mover);
             LogCooperativeCampaignDiagnostic(std::format(
                 "MCMP_TRACK;t={:.0f};part={};name={};commander={};alignment={};at=({:.0f},{:.0f});moved={:.0f};"
@@ -319,11 +316,9 @@ namespace
     /// Port diagnostic (co-op, every machine): what the players' sensors are doing. One line when the mission starts
     /// (how many sensors this process has made, and when the players' sensors will first scan), one at the first scan,
     /// and one every thirty seconds with the sensors' state and how this machine shows the enemy (in sight, a sensor
-    /// blip, nothing). Session of 2026-11-19: "Sensors stopped working" after MIS0103 had been retried several times,
-    /// and no line in either log said anything about sensors. Read in the code and fixed the same day: a
-    /// sensor's first scan was put off by 0.1 s for every sensor made earlier in the process, and each mission makes a
-    /// new pool of 65 (<see cref="MCSensorFirstScanTime"/>). With the fix firstScanFrom is 0.25 in every mission,
-    /// whatever madeInProcess says; these lines are how a played session shows it.
+    /// blip, nothing). A sensor's first scan used to be put off by 0.1 s for every sensor made earlier in the process,
+    /// and each mission makes a new pool of 65 (<see cref="MCSensorFirstScanTime"/>). Now firstScanFrom is 0.25 in
+    /// every mission, whatever madeInProcess says.
     /// </summary>
     void LogCooperativeSensors()
     {
@@ -451,8 +446,7 @@ namespace
     /// <summary>
     /// Port diagnostic (co-op, every machine): every thirty seconds of the mission, how many map vertices the players'
     /// side has seen on this machine and a checksum of them, beside the MCMP_FOG;event=stamp lines the terrain writes
-    /// for each sight circle that uncovered ground (<c>MCTerrain::MarkSeen</c>). User report of 2026-11-30: "the guest
-    /// could see ~1 tile further than the host". Each machine keeps its own fog and no log line said what it held.
+    /// for each sight circle that uncovered ground (<c>MCTerrain::MarkSeen</c>). Each machine keeps its own fog.
     /// </summary>
     void LogCooperativeFog()
     {
@@ -491,8 +485,8 @@ namespace
     /// <summary>
     /// Port diagnostic (co-op guest): every thirty seconds of the mission, where each ground vehicle and mech is and
     /// which way its body and turret (a mech's: its torso twist) face on this machine, beside the host's angles, to set
-    /// against the host's MCMP_TRACK lines. A vehicle copy turns to the host's facing (protocol 20); a mech copy does not
-    /// yet, and these lines show whether its facing differs (code review).
+    /// against the host's MCMP_TRACK lines. A vehicle copy turns to the host's facing; a mech copy does not yet, and
+    /// these lines show whether its facing differs.
     /// </summary>
     void LogCooperativeGuestVehicleFacing()
     {

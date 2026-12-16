@@ -98,7 +98,7 @@ extern bool CooperativeTestCommandsOn;
 extern bool CooperativeBaseDropZonesOn;
 /// <summary>
 /// Port: the command line's <c>-coop-enemy-player-strikes</c> (the host launcher's choice): the mission's own scripted
-/// Clan airstrikes come as the players' artillery, as co-op did before package 0.2.1.460 (see
+/// Clan airstrikes come as the players' artillery, as in a multiplayer match (see
 /// <see cref="MCMultiPlayer::EnemyUsesPlayerStrikes"/>).
 /// </summary>
 extern bool CooperativeEnemyPlayerStrikesOn;
@@ -216,9 +216,8 @@ namespace MCCoopWithdrawal
     /// Whether a withdrawing unit at (<paramref name="x"/>, <paramref name="y"/>) leaves the co-op mission now. A mission
     /// with exit zones uses them. Any other uses the unit's own extraction point, the end of the move its Withdraw order
     /// gave it (<paramref name="hasGoal"/>, <paramref name="goalX"/>, <paramref name="goalY"/>), within
-    /// <see cref="ExitRadius"/>: no camera decides (user, 2026-11-19: "so long as the enemy has made it to the extraction
-    /// zone, they can leave. No camera necessary"; code review, MIS0106 lost ten units in 1.4 s off
-    /// the host's screen). A brain that repeats its Withdraw moves the point on, up to the map edge or ground that
+    /// <see cref="ExitRadius"/>: no camera decides. A brain that repeats its Withdraw moves the point on, up to the map
+    /// edge or ground that
     /// cannot be crossed (MCMechWarrior::CalcWithdrawGoal).
     /// </summary>
     inline bool LeavesNow(std::span<const Zone> zones, bool hasGoal, float goalX, float goalY, float x, float y)
@@ -296,8 +295,7 @@ namespace MCCoopProfileSync
     /// A guest's refit requests that the host has not answered yet. The host accepts a request only when it carries the
     /// host's own revision, and raises that revision for each one it accepts, so a guest that changes a unit again
     /// before the answer to its last change has come back must stamp the new request that many revisions ahead. Without
-    /// this the guest's own previous change made its next one "stale": night of 2026-11-19/20 over a VPN, 22 of 28
-    /// refusals were behind by exactly one, the one being the guest's own request of a second before.
+    /// this the guest's own previous change made its next one "stale".
     /// </summary>
     class PendingRequests
     {
@@ -969,7 +967,7 @@ public:
     /// Port (co-op): only a mover goes on. A train car is a scenario part too (MIS0205 has 11, MIS0401 13) and is no
     /// mover: it has no pilot, and the wire names it by its part id, never by a roster index. The scenario used to put
     /// every part on the mover roster as if it were one, so the host of a co-op campaign found a "mover" with no pilot
-    /// at roster index 0 and never started MIS0205 (seen in a test session).
+    /// at roster index 0 and never started MIS0205.
     /// </remarks>
     bool AddPartObjectToRosters(const std::shared_ptr<MCGameObject>& object, bool playerPart, int32_t commanderId);
 

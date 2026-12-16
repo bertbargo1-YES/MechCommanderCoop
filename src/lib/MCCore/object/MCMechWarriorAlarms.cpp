@@ -35,8 +35,7 @@ namespace
     /// <summary>
     /// Port diagnostic (co-op host): "no move path" for a mover the players do not command, with the reason the game
     /// gave (triggerId, a negative code: -4 and -13 are the common ones in MCMechWarriorMovement.cpp), once per mover and
-    /// reason in 10 seconds. A group that stands by a bridge for minutes (MIS0404, session of 2026-11-16) is a group
-    /// that cannot find its way, and nothing said so.
+    /// reason in 10 seconds. A group that stands by a bridge for minutes is a group that cannot find its way.
     /// </summary>
     void LogCooperativeNoMovePath(MCMechWarrior& pilot, uint32_t triggerId)
     {

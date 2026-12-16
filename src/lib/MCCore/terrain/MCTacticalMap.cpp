@@ -698,7 +698,7 @@ auto MCTacticalMap::Init(int32_t xPos, int32_t yPos) -> int32_t
     {
         // Port (co-op): mfdswn01.tga is the chat's page, with no scroll arrows or track. A co-op campaign's salvage tab
         // lists the salvage, as single player's does, and drawn on the chat's page its scroll thumb hung in an empty
-        // column (user, 2026-11-15). It takes the mission page's picture (arrows and track), as single player does.
+        // column. It takes the mission page's picture (arrows and track), as single player does.
         if (!MultiPlayer()->CooperativeCampaign)
         {
             _OwnedSalvageBackground = LoadBackground("mfdswn01.tga", "Error reading salvage MFD background");
@@ -1257,8 +1257,8 @@ auto MCTacticalMap::HandleEvent(MCGuiEvent& event) -> void
 
         case EventRightDown:
         {
-            // Port (co-op): Shift+right-click on the map pings that point on every player's map for ten seconds
-            // (user, 2026-11-20). The original did nothing with a right-click here.
+            // Port (co-op): Shift+right-click on the map pings that point on every player's map for ten seconds. The
+            // original did nothing with a right-click here.
             const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
             if (event.ShiftKey != 0 && DisplayType == MCTacmapPage::Map && PtInRect(MapRect, local) != 0 &&
                 multiplayer != nullptr && multiplayer->CooperativeCampaign && Scenario() != nullptr && Turn > 0)

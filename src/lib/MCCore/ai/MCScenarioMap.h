@@ -87,7 +87,7 @@ constexpr int32_t MCMineLanceOfPart(int32_t partId)
 /// <summary>
 /// Port (co-op): the mines each lance has found, for the enemy of a co-op campaign. The original keeps one count per
 /// side in the tiles' overlay, so that a unit which spawns later on the far side of the map already avoids the place
-/// where another was hit; the user asked that "only the hit unit's own lance avoids that spot" (2026-11-13).
+/// where another was hit; here only the hit unit's own lance avoids that spot.
 /// </summary>
 /// <remarks>Lives in the <see cref="MCScenarioMap"/>, so it starts empty with each mission. Host only: the mine checks
 /// that feed it do not run on a guest.</remarks>

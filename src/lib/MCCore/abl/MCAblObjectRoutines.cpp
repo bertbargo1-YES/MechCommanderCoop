@@ -643,7 +643,7 @@ auto ExecHbSetObjActive(MCAblRuntime& abl) -> MCAblTypeId
     if (!IsGroupId(partId))
     {
         // Wake-up and sleep calls name the mission's authored units, so a reference to authored commander 1 or 2
-        // means the Clan or Allied unit, not the human player who now holds that commander (MIS0305 run A: the
+        // means the Clan or Allied unit, not the human player who now holds that commander (in MIS0305 the
         // Clan wave activations resolved to nothing or to a player's unit).
         std::shared_ptr<MCGameObject> object = FindObject(abl, partId, nullptr, true);
 
@@ -1116,8 +1116,8 @@ auto ExecHbGetObjDamage(MCAblRuntime& abl) -> MCAblTypeId
     if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
         multiplayer != nullptr && multiplayer->CooperativeCampaign)
     {
-        // Port diagnostic (co-op, 2026-11-24 MIS0504): what a script's damage test saw on this machine. The host's
-        // script sounded the general alarm on a damaged barracks and the guest's never did. One line when an object
+        // Port diagnostic (co-op): what a script's damage test saw on this machine, for a script that acts on the
+        // host and not on a guest (MIS0504's general alarm on a damaged barracks). One line when an object
         // first reads 0 and when it first reads more than 0 in a mission, then the 100th, 1,000th ... of each.
         static AblDiagnosticThrottle throttle;
         const int32_t percent = abl.Top().Integer;

@@ -50,7 +50,7 @@ namespace MCFrameLog
     /// N s; the game's thread is in: part", again as the stall goes on, and "MCLoop: running again" when it ends. Every
     /// ten seconds of normal running it writes one "MCLoop: alive" line, so the log shows to within ten seconds when a
     /// machine stopped. A part whose name starts with "idle" is a wait the game means (an inactive window) and is no
-    /// stall. Two freezes of a guest (in two test sessions) ended the log with no line saying where.
+    /// stall.
     /// </summary>
     /// <remarks>Threads: any; the watch is its own thread.</remarks>
     void StartStallWatch();

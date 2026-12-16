@@ -227,9 +227,8 @@ auto FindObject(MCAblRuntime& abl, int32_t partId, bool* usedLegacyGroupAlias, b
             }
 
             // Diagnostic: a mission script's unit number that names nothing, neither through its group slot nor as a
-            // part id, once per mission and number. It was kept for 910 alone (a Mobile HQ) until the session of
-            // 2026-11-15/16, where 910 failed again in MIS0301 for another reason and nothing showed how many other
-            // numbers do. A unit the script has yet to create is listed too, at the first question about it.
+            // part id, once per mission and number. A unit the script has yet to create is listed too, at the first
+            // question about it.
             if (mover == nullptr && !legacyGroupAliasAmbiguous)
             {
                 // The direct lookup the function ends with, made here so that the line below is only written for a

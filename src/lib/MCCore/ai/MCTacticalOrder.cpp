@@ -530,9 +530,8 @@ namespace
     /// <summary>
     /// Port diagnostic (co-op host): a line when a mover the players do not command is given, or goes on with, an order
     /// that is a new one: the order's code, origin (1 a commander or the mission's script, 2 the pilot itself), goal and
-    /// target, and where the mover is. A mover's repeat of the same order is not logged again for 30 seconds. The
-    /// 2026-11-16 session's enemies stood by a bridge for minutes and a group walked to the map border (MIS0404), and the
-    /// log could not say what they had been told.
+    /// target, and where the mover is. A mover's repeat of the same order is not logged again for 30 seconds. A log
+    /// then says what an enemy that stands still or wanders off had been told.
     /// </summary>
     void LogCooperativeAiOrder(MCTacticalOrder& order, MCMover& vehicle)
     {

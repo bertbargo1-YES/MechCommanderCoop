@@ -790,7 +790,7 @@ TEST_CASE("logistics: the buy/sell box stays in front of a screen whose rows are
     row->BringToFront(false);
     CHECK(front() == dialog.get());
 
-    // At the screen's own depth, where the box was until package 512, the same raise puts the screen over it.
+    // At the screen's own depth, where the box used to be, the same raise puts the screen over it.
     MCGuiOwned<MCGuiObject> atScreenDepth = make(0xe5, 0xa2, 0xb5, 0x9c, ScreenWindow());
     atScreenDepth->BringToFront(false);
     row->BringToFront(false);

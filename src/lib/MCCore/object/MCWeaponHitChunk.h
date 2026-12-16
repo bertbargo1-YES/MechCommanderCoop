@@ -7,8 +7,8 @@ struct MCWeaponShotInfo;
 /// <summary>
 /// Port: whether a weapon hit on a plain terrain object (<c>MCObjectClass::TerrainObject</c>) names it by its part id,
 /// as a hit on a building, tree, turret or gate does. The original's list of classes leaves it out, so the chunk went
-/// out empty and read as "roster mover 0, no damage" on the other machines (session of 2026-11-30: all 99 such hits;
-/// the guest put 66 on mover 0 and dropped 33, and never saw the object damaged or burning). A co-op campaign names
+/// out empty and read as "roster mover 0, no damage" on the other machines, which never saw the object damaged or
+/// burning. A co-op campaign names
 /// the object; a multiplayer match keeps the original's.
 /// </summary>
 constexpr bool MCPlainTerrainHitNamesItsObject(bool cooperativeCampaign)

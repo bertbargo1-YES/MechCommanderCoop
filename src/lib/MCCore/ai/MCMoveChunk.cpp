@@ -72,9 +72,9 @@ namespace
 
     /// <summary>
     /// Port diagnostic (co-op): a move chunk kept at the mover because its path's current step lies more than a tile
-    /// away (<see cref="MCChunkStaysAtMover"/>). The question it answers is where that path was planned from: on
-    /// 2026-11-24 the tanks planned from their last valid position (a vehicle on a blocked cell does), which was
-    /// already far off, and no line showed how it got there. One line per mover in 10 s, with how many such chunks
+    /// away (<see cref="MCChunkStaysAtMover"/>). The question it answers is where that path was planned from: a
+    /// vehicle on a blocked cell plans from its last valid position, which can already be far off. One line per mover
+    /// in 10 s, with how many such chunks
     /// since its line before.
     /// </summary>
     void LogFarStepChunk(MCMover& mover, const MCMovePath& path, const MCPathStep& current)

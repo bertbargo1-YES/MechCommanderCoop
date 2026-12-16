@@ -236,7 +236,7 @@ auto MCMechWarrior::RadioMessage(int32_t messageId, int propogateIfMultiplayer) 
     {
         // Co-op campaign: only a player's mover (commanders 0-2) has its radio played on the peers
         // (MCMover::UpdateRadioChunks); an enemy's or a script's would be queued, sent and never played. An enemy pilot
-        // called this on every hit ("under attack": 33 entries for one Uller in run R), which also hid a
+        // called this on every hit ("under attack"), which also hid a
         // packet-validation bug.
         if (const auto mover = std::static_pointer_cast<MCMover>(LockObject(Vehicle));
             MultiPlayer() != nullptr && MultiPlayer()->IsServer != 0 && propogateIfMultiplayer != 0 &&
@@ -404,8 +404,8 @@ auto MCMechWarrior::PeekQueuedTacOrder(MCTacticalOrder& tacOrder) const -> int32
 
 auto MCMechWarrior::ClearTacOrderQueue() -> void
 {
-    // Diagnostic (co-op): a player's queued waypoints thrown away unrun (a queued jump never happened, MIS0404,
-    // session of 2026-11-16, and the log could not say whether the queue was cleared, refused or never reached).
+    // Diagnostic (co-op): a player's queued waypoints thrown away unrun, to tell a queue that was cleared from one
+    // refused or never reached.
     if (!QueuedOrders.Empty() && MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign &&
         MultiPlayer()->InMission)
     {
@@ -550,7 +550,7 @@ namespace
     /// <summary>
     /// Port (co-op host): tells the guests that the pilot of a player's mech died. A guest's copy of a pilot takes no
     /// wounds (they are the host's roll), and an ejection reaches it as one bit, so its pilot always came out alive
-    /// ("ejected") where the host's was dead (MIS0401, session of 2026-11-16).
+    /// ("ejected") where the host's was dead.
     /// </summary>
     void ReportMechPilotDeath(const std::shared_ptr<MCMover>& mover, bool ejected)
     {

@@ -11,10 +11,9 @@ class MCTeam;
 /// first scan a sensor holds no contacts.
 /// </summary>
 /// <remarks>
-/// Port fix (2026-11-19): the original staggered by the count of sensors ever made, which was the same thing while one
+/// Port fix: the original staggered by the count of sensors ever made, which was the same thing while one
 /// pool was made once. The port makes a new pool for every mission and the count is never taken down (OB-144), so in
-/// the Nth mission of one sitting the first scans started 6.5 * (N - 1) s later: 45.75 to 52.15 s in the eighth
-/// ("Sensors stopped working" after MIS0103 was retried six times in a sitting of eight missions).
+/// the Nth mission of one sitting the first scans started 6.5 * (N - 1) s later: 45.75 to 52.15 s in the eighth.
 /// </remarks>
 constexpr float MCSensorFirstScanTime(int32_t placeInPool)
 {

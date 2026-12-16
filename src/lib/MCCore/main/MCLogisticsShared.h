@@ -35,8 +35,7 @@ void DrawCooperativeLanceBadge(const MCPane& target, int32_t badgeLeft, int32_t 
 
 /// <summary>
 /// What co-op lance <paramref name="lance"/>'s box on the briefing map says: 1, 2 or 3, in the colour of player 1, 2 or
-/// 3, the same in a two-player game as in a three-player one (user request, 2026-11-17; from 2026-11-16 a two-player
-/// game showed 1, a red and blue "S2" box for the shared lance, and 2).
+/// 3, the same in a two-player game as in a three-player one.
 /// </summary>
 inline std::string CooperativeLanceBadgeText(int32_t lance)
 {

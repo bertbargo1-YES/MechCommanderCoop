@@ -668,11 +668,11 @@ TEST_CASE("linkup: a burst of 129 guaranteed messages removes a healthy player f
 }
 
 /// <summary>
-/// Co-op (session of 2026-11-16): a receive pass takes every guaranteed message that is waiting, however many. The
-/// original took 0x28 (40) from one sender and let the rest go, and the sender sent them again 1.5 seconds later: a
-/// co-op player's ready-up sent the host's whole force as unit profiles (about ten messages each, seven units in that
-/// session), so the READY that ended the burst reached the guest 1.5 s late (once 2.75 s) whenever five or more units
-/// went with it. Sixty messages are well over the old limit and well under the 128 the layer holds for one player.
+/// Co-op: a receive pass takes every guaranteed message that is waiting, however many. The original took 0x28 (40)
+/// from one sender and let the rest go, and the sender sent them again 1.5 seconds later: a co-op player's ready-up
+/// sends the host's whole force as unit profiles (about ten messages each), so the READY that ended the burst reached
+/// the guest 1.5 s late whenever five or more units went with it. Sixty messages are well over the old limit and well
+/// under the 128 the layer holds for one player.
 /// </summary>
 TEST_CASE("linkup: a burst of guaranteed messages is taken whole in one receive pass, not forty and the rest on a resend")
 {

@@ -836,11 +836,11 @@ namespace
     }
 }
 
-// Temporary diagnostic (2026-11-17): the enemy groups that stood still in MIS0405 and MIS0404, at the places the logs
-// give, through the game's own path finders on the real maps.
+// Diagnostic: the places where enemy groups stood still in MIS0405 and MIS0404, through the game's own path finders
+// on the real maps.
 TEST_CASE("game: probe the routes of the enemies that stood still in MIS0405 and MIS0404")
 {
-    // MIS0405 run 1: the JM6 group's "no route" (-7) places and its attack target (player Loki 908, t=300); then the
+    // MIS0405: the JM6 group's "no route" (-7) places and its attack target (player Loki 908); then the
     // same group's scripted goal; MIS0404: the Hunchbacks' first path point to their next point and their sentry post.
     const std::array<RouteProbe, 6> mis0405 = {{
         {"JM6 2072 at t=282 to Loki 908", MCVector3D(1686, -3276, 0), MCVector3D(1650, -2713, 0)},

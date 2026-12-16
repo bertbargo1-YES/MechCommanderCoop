@@ -65,13 +65,13 @@ public:
 inline constexpr int32_t MCChunkFarStepCells = 3;
 
 /// <summary>
-/// Port fix (co-op, play session of 2026-11-24, MIS0504): whether <see cref="MCMoveChunk::Build"/> keeps the
+/// Port fix (co-op): whether <see cref="MCMoveChunk::Build"/> keeps the
 /// chunk at the mover's own cell instead of starting it at its path's current step. Cells are counted across the whole
 /// map (tile * MapCellDim + cell). A chunk names only neighbouring cells after its first, so when the mover is not next
 /// to its current step the original starts the chunk at that step, and a guest puts its copy there when it is more
 /// than WarpFactor off. The host's VonLuckner tanks, let out of their garages onto blocked cells, planned from a step
 /// 650-800 units away (a vehicle on a blocked cell plans from its last valid position) and drove toward it, while the
-/// guest's copies jumped to it and back (MCMP_WARP with hostStepMoved 460-1393). In a co-op campaign a step more than
+/// guest's copies jumped to it and back. In a co-op campaign a step more than
 /// <see cref="MCChunkFarStepCells"/> away in rows or columns keeps the chunk at the mover, so a guest's copy follows
 /// where the host's unit is. A step next to the mover, or a little further, starts the chunk as before; other
 /// multiplayer games keep the original (single player builds no chunks).
@@ -86,7 +86,7 @@ inline constexpr int32_t MCChunkFarStepCells = 3;
 
 /// <summary>Whether a received move-chunk word is the empty one (all zero): never a real chunk.</summary>
 /// <remarks>
-/// Port fix (co-op, 2026-11-16 MIS0404): the host sends <see cref="MCMoveChunk::Reset"/>'s word, 0, for a mover that is
+/// Port fix (co-op): the host sends <see cref="MCMoveChunk::Reset"/>'s word, 0, for a mover that is
 /// in the roster but not yet on the map (see MCBattleMech::BuildMoveChunk). It unpacks to tile (0,0) cell (0,0) with
 /// one step, which is on the tile grid but at the world corner of tile (0,0), (-11499,11499), outside the map's diamond.
 /// A guest that had just created the mover took it as a real chunk and warped the mover 12,000 units to the corner.

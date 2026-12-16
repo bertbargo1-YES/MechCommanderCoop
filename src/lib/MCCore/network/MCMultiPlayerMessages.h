@@ -154,8 +154,7 @@ enum class MCCampaignPurchaseKind : uint8_t
 
 /// <summary>
 /// Whether a player may buy from the shared shop in a cooperative campaign: the host only, whatever the kind. Guests
-/// see the markets and ask the host, who buys and assigns (Shift+right-click). Until 2026-12-01 guests bought pilots
-/// and components themselves; the user stopped that ("There are too many desyncs with lag and eager clicking").
+/// see the markets and ask the host, who buys and assigns (Shift+right-click); guests' own buying desynced under lag.
 /// </summary>
 constexpr bool CampaignPurchaseAllowed([[maybe_unused]] MCCampaignPurchaseKind kind, bool isHost)
 {
@@ -329,9 +328,8 @@ static_assert(sizeof(MCMPCampaignVehiclePilotOutcomeMessage) == 0x14);
 /// <summary>
 /// The host's pilot of a player's mech has died (wounds 6): sent once, when it happens. A guest's copy of the pilot never
 /// takes wounds (they are the host's roll), and an ejection order reaches it as one bit, so without this its pilot came
-/// out of every ejection alive while the host's was dead (MIS0401, session of 2026-11-16: Hunter, dead on the host and
-/// "ejected" on the guest until the results screen). <c>Ejected</c> says the host's pilot died ejecting (the guest's own
-/// ejection follows or has followed from the status chunk) and not outright.
+/// out of every ejection alive while the host's was dead. <c>Ejected</c> says the host's pilot died ejecting (the
+/// guest's own ejection follows or has followed from the status chunk) and not outright.
 /// </summary>
 struct MCMPCampaignMechPilotOutcomeMessage : public MCFIGuaranteedMessageHeader
 {
@@ -378,9 +376,8 @@ constexpr MCPilotDeathApplied MCApplyPilotDeath(int32_t status, float wounds, bo
 /// <summary>
 /// The host has withdrawn a mech or ground vehicle (it reached an exit zone, left the map or, in a mission without exit
 /// zones, left the host's view with its Withdraw order): sent once for the unit. A guest's copy of the mission's own
-/// units is driven by the host and runs no brain (protocol since package 439), so it is never given the Withdraw order
-/// that sets <c>MCMover::Withdrawing</c>, and nothing else said the unit had gone: build 439, MIS0402, the host withdrew
-/// truck 2116 at its exit at 212.8 s and the guest's log has no line for it. The guest's copy stayed on the map.
+/// units is driven by the host and runs no brain, so it is never given the Withdraw order that sets
+/// <c>MCMover::Withdrawing</c>, and nothing else said the unit had gone: the guest's copy stayed on the map.
 /// </summary>
 struct MCMPCampaignMoverWithdrawnMessage : public MCFIGuaranteedMessageHeader
 {
@@ -452,7 +449,7 @@ inline constexpr uint8_t MCMPCampaignHostOptionEnemyPlayerStrikes = 0x02;
 
 /// <summary>
 /// The host's difficulty (0 easy, 1 regular, 2 hard) for the co-op session: sent when the session's campaign starts,
-/// before each mission and when the host changes it. A guest adopts it until the session ends. Since protocol 24 it
+/// before each mission and when the host changes it. A guest adopts it until the session ends. It
 /// also carries the host's launch options (MCMPCampaignHostOption... bits), which a guest keeps for the session.
 /// </summary>
 struct MCMPCampaignDifficultyMessage : public MCFIGuaranteedMessageHeader
@@ -639,7 +636,7 @@ inline constexpr size_t MCMPCampaignMoverUpdateEntrySize = 11;
 /// <summary>
 /// The status word of a campaign mover update entry the host could not fill (an empty or pilotless roster entry): all
 /// ones, which no real status chunk packs to (its target type and body state would both be 7, neither of which exists).
-/// The guest passes such an entry over and applies the rest (code review).
+/// The guest passes such an entry over and applies the rest.
 /// </summary>
 inline constexpr uint32_t MCMPCampaignMoverSkippedStatus = 0xffffffffU;
 

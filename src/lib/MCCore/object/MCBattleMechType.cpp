@@ -805,7 +805,7 @@ namespace
     };
 
     /// <summary>
-    /// The bad hot spots measured in the retail SHAPES.FST (2026-11-22/23). Heights are
+    /// The bad hot spots measured in the retail SHAPES.FST. Heights are
     /// world units (the file's values × 20). The Thor's run packet (5; gesture 7) holds both arms at 158.7 to 166.5
     /// and both legs (also weapons 7 and 8) at 92.1 to 169.4, the arms on the same side; its walk packet (2; gesture
     /// 4) has the arms at 35.6 to 41.1, one on each side, and the legs at 23.7 to 35.3. No other mech's weapon hot

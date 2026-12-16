@@ -597,7 +597,7 @@ namespace
 
 /// <summary>
 /// The co-op lances of a mission are placed beside its authored zone from data alone, with no terrain. Where that put
-/// a unit in forest (MCX0101, run A) or on other ground it cannot stand on, the mission has a hand-chosen place
+/// a unit in forest (MCX0101) or on other ground it cannot stand on, the mission has a hand-chosen place
 /// (MCCoopDeployment::FallbackAnchors and SlotOverrides); these missions are checked on the real map. Every other
 /// mission of the Gold and the MCX campaigns was probed and needed none.
 /// </summary>
@@ -684,7 +684,7 @@ TEST_CASE_ISOLATED("game: MIS0502's three co-op lances stand on open ground")
 /// <summary>
 /// An elemental's damage reaches the guests like a mech's. The original multiplayer had no elementals, so the hit was
 /// never queued: in a co-op campaign the host killed elementals the guests still saw standing, and refused every guest
-/// order against them (run C of MCX0101).
+/// order against them (MCX0101).
 /// </summary>
 TEST_CASE_ISOLATED("game: a hit on an elemental is queued for the guests, and a dead one queues none")
 {

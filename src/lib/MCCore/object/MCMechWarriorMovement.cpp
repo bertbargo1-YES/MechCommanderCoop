@@ -24,9 +24,9 @@
 namespace
 {
     /// <summary>
-    /// Port diagnostic (co-op host): why a route request failed, with what the path finders were given. The
-    /// 2026-11-16 sessions had enemy groups stand for minutes on "no route" (MIS0405's JM6s, -7) and by a bridge
-    /// (MIS0404's Hunchbacks), while the same routes plan on the undamaged map (PathfindingTests' probe). A -7 is
+    /// Port diagnostic (co-op host): why a route request failed, with what the path finders were given. Enemy groups
+    /// have stood for minutes on "no route" (MIS0405's JM6s, -7) and by a bridge (MIS0404's Hunchbacks), while the same
+    /// routes plan on the undamaged map (PathfindingTests' probe). A -7 is
     /// also what a failed short-range search becomes when start and goal share an area (the door search finds no
     /// steps between an area and itself). One line per mover and reason in 10 s.
     /// </summary>

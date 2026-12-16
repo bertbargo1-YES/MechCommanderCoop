@@ -31,9 +31,8 @@ namespace
     /// Port diagnostic (co-op Mech Bay, every machine): the shared parts stock. A whole list with a checksum when the
     /// logistics screens come up or the stock is loaded anew, and once a minute; between those, a line for every change,
     /// whoever made it (this player on the screen, or a change taken from the network). Looked at four times a second
-    /// from the session's frame callback. Night of 2026-11-19/20: the guest held one more of part 143 than the host for
-    /// one Mech Bay visit; a machine logged only the stock changes it applied from the network, so nothing showed
-    /// where the difference began. Set the two machines' lines side by side by revision and time.
+    /// from the session's frame callback. Set the two machines' lines side by side by revision and time to see where
+    /// their stocks began to differ.
     /// </summary>
     void LogCooperativeStock()
     {

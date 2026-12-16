@@ -117,10 +117,9 @@ void MPBeginConfiguredMatch();
 void MPPollConfiguredMatch();
 
 /// <summary>
-/// Port (user request, 2026-11-20): what the session screen says above its player list while a command-line (co-op)
-/// match is being set up. Both machines show the plain multiplayer session screen until the host has checked the save
-/// with every guest; in the internet session of 2026-11-19 that took 12 s, it was taken for the PvP lobby, and the
-/// guest closed the game as the match was starting.
+/// Port: what the session screen says above its player list while a command-line (co-op) match is being set up.
+/// Both machines show the plain multiplayer session screen until the host has checked the save with every guest, and
+/// over the internet that can take long enough to look like the PvP lobby.
 /// </summary>
 enum class MPStartNoticeKind
 {
@@ -177,8 +176,7 @@ inline std::string MPJoinNames(std::span<const std::string> names)
 /// The players of <paramref name="wanted"/> that are not yet in <paramref name="members"/> (ids). The host asks the
 /// guests about the save through the all-players group, which a guest joins only after it has its player number and
 /// the host's set-up message; a guest that has joined the session but not yet the group was simply not asked, the
-/// question was never repeated, and the host gave up after its wait (sessions of 2026-11-19 and 20 over a VPN: seven of
-/// nine starts). The host now begins the start once this is empty.
+/// question was never repeated, and the host gave up after its wait. The host now begins the start once this is empty.
 /// </summary>
 inline std::vector<uint32_t> MPPlayersNotInGroup(std::span<const uint32_t> wanted, std::span<const uint32_t> members)
 {

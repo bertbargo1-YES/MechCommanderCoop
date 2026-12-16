@@ -60,8 +60,7 @@ namespace
 {
     /// <summary>
     /// Diagnostic: whether <paramref name="mech"/> is an enemy mech on the host of a co-op campaign, whose order and
-    /// path around a jump are logged (the user reported enemy mechs that jump and then stand; the logs had nothing on
-    /// it). Commanders 0 to 2 are the players.
+    /// path around a jump are logged (for enemy mechs that jump and then stand). Commanders 0 to 2 are the players.
     /// </summary>
     bool TracesCoopEnemyJump(MCBattleMech& mech)
     {

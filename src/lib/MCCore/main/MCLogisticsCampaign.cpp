@@ -1035,7 +1035,7 @@ auto MCLogistics::LoadCampaign(std::string_view saveName, std::string_view exten
                 ForceMechList->GetMechInfo(index, mech);
                 std::shared_ptr<MCLogWarrior> pilot;
 
-                // Port fix (co-op, code review): a force mech with no pilot is passed over (see
+                // Port fix (co-op): a force mech with no pilot is passed over (see
                 // MCResultsReleaseSkipsMech); the list reads its negative index as the first pilot.
                 if (!MCResultsReleaseSkipsMech(cooperativeCampaign, mech->PilotIndex))
                 {
@@ -1336,7 +1336,7 @@ auto MCLogistics::LoadCampaign(std::string_view saveName, std::string_view exten
         // Normalize both the force and reserve ordering before rows are built or legacy force indexes are used. The
         // vehicles too: the host's lists come straight from the save (each vehicle added at the front, so the file's
         // order reversed), while a guest's are sorted as it applies the host's commits, and the two orders disagreed
-        // after every mission (run T: the host's force list read Von Luckner first, the guests' Saracen first).
+        // after every mission (the host's force list could read Von Luckner first, the guests' Saracen first).
         ReorderMechs();
         ReorderVehicles();
     }

@@ -134,7 +134,7 @@ auto OpenPurchaseDialog(int32_t purchaseType, int32_t unitCost, int32_t maxQuant
                         std::string_view subtitle, MCOptionalRef<const MCGuiPort> picture,
                         std::function<void(int32_t result, int32_t quantity)> callback) -> void
 {
-    // Port (co-op, user decision 2026-12-01): only the host buys. A guest sees the markets, and a buy says so instead
+    // Port (co-op): only the host buys. A guest sees the markets, and a buy says so instead
     // of opening the dialog (its confirmation used to send the host a request that lag could overtake).
     if (const std::shared_ptr<MCMultiPlayer> multiplayer = MultiPlayer();
         multiplayer != nullptr &&

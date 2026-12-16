@@ -70,7 +70,7 @@ TEST_CASE("object types: a type nobody uses is deleted when its last user goes")
     CHECK(manager.Find(20) == nullptr);
 }
 
-// Diagnostic (2026-11-17): the game's own strike records, to tell the player's airstrikes (types 0-2, objects 249, 248
+// Diagnostic: the game's own strike records, to tell the player's airstrikes (types 0-2, objects 249, 248
 // and 250) from the Clan's (types 4-6, objects 508, 507 and 509). Prints each record's text; no checks of its own.
 TEST_CASE("game: print the airstrike object records of object2.pak")
 {

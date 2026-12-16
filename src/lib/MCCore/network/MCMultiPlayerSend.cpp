@@ -58,8 +58,7 @@ namespace
     /// The pilot of <paramref name="scenario"/> called <paramref name="callsign"/> that takes the host's mission
     /// results, with its index, or null. A mission can hold the name twice (the company's pilot in its unit and an
     /// authored pilot in none): the first match took the results, and where that was the one in no unit, the pilot the
-    /// results screen shows kept the guest's own figures (test session, MIS0104 to MIS0201: "applied authoritative
-    /// result ... pilot=HUNTER ... part=-1").
+    /// results screen shows kept the guest's own figures.
     /// </summary>
     std::pair<std::shared_ptr<MCMechWarrior>, uint32_t> CampaignResultsWarrior(const MCScenario& scenario,
                                                                                std::string_view callsign)
@@ -79,8 +78,7 @@ namespace
 
         // In a unit that is in the mission. A mission's own stand-ins for the player's force (its authored player parts,
         // kept as empty placeholders with no part id) have pilots of the campaign's callsigns too, and each sits in its
-        // placeholder mech: a test session still sent FALCON's, HITMAN's, HUNTER's and LYNX's results to those
-        // (part=-1 in the guest's log of MIS0203 and MIS0204).
+        // placeholder mech: results must not go to those.
         for (size_t i = 0; i < named.size(); i++)
         {
             const auto mover = std::dynamic_pointer_cast<MCMover>(named[i].first->Vehicle.lock());
@@ -1954,7 +1952,7 @@ int32_t MCMultiPlayer::SendStartScenario(std::span<const int32_t> playerValues, 
         for (int32_t i = 0; i < NumMovers; ++i)
         {
             // A roster slot with no mover or no pilot starts with no flag. Refusing the start here left every player
-            // on the loading screen for good, with nothing said (MIS0205, in a test session); the guests' side of
+            // on the loading screen for good, with nothing said (MIS0205); the guests' side of
             // this message skips such a slot too (HandleAppStartScenario).
             const auto mover = RosterMover(i);
             const std::shared_ptr<MCMechWarrior> pilot = mover != nullptr ? mover->GetPilot() : nullptr;
@@ -2258,7 +2256,7 @@ int32_t MCMultiPlayer::SendMoverUpdate()
                 if (mover == nullptr || mover->GetPilot() == nullptr)
                 {
                     // One empty or pilotless roster entry used to stop the whole update, freezing every unit on the
-                    // guests (code review). The entry is marked skipped and the rest go out.
+                    // guests. The entry is marked skipped and the rest go out.
                     static MCOncePerMission<int32_t> loggedSkips;
                     if (loggedSkips.First(first + i))
                     {

@@ -177,11 +177,10 @@ TEST_CASE("team contacts: getContacts keeps the enemies and sorts every contact 
 }
 
 /// <summary>
-/// Session of 2026-11-19 ("Sensors stopped working" after MIS0103 was retried six times, the eighth mission of the
-/// sitting): a sensor's first scan waited 0.1 s for every sensor the process had made before it, and each mission
-/// makes a new pool of 65, so every mission of a sitting started its scans 6.5 s later than the one before (45.75 to
-/// 52.15 s in the eighth). The first scan is staggered by the sensor's place in its own pool now, so every mission
-/// starts as the first one does.
+/// A sensor's first scan waited 0.1 s for every sensor the process had made before it, and each mission makes a new
+/// pool of 65, so every mission of a sitting started its scans 6.5 s later than the one before (45.75 to 52.15 s in
+/// the eighth), and the sensors seemed to stop working. The first scan is staggered by the sensor's place in its own
+/// pool now, so every mission starts as the first one does.
 /// </summary>
 TEST_CASE("sensors: every pool's first scans start between 0.25 and 6.65 s, however many pools came before")
 {

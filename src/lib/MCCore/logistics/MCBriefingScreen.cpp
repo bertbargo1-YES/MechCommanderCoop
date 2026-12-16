@@ -469,8 +469,8 @@ auto MCBriefingScreen::PaintLook(const MCPane& target) -> void
             MultiPlayer() != nullptr && MultiPlayer()->CooperativeCampaign && !baseDropZones;
         const std::array<uint8_t, 3> ownerColors = CooperativeOwnerPaletteColors();
 
-        // Co-op: lance n's marker is the number n + 1 in player n + 1's colour, with two players as with three (user
-        // request, 2026-11-17). Who deploys each lance is unchanged (MCCoopDeployment::ZoneOwners).
+        // Co-op: lance n's marker is the number n + 1 in player n + 1's colour, with two players as with three. Who
+        // deploys each lance is unchanged (MCCoopDeployment::ZoneOwners).
         std::array<MCCoopMapBadges::Request, 3> requests{};
 
         for (int32_t zone = 0; zone < 3; zone++)

@@ -47,7 +47,7 @@ auto MCLogistics::SetPilot(int32_t mechIndex, int32_t pilotIndex, bool synchroni
         }
 
         // Port (co-op): nor a second mech. Another player's change can give a pilot away while this player still
-        // holds it (in play, 2026-11-20).
+        // holds it.
         if (PilotInOtherUnit(pilotIndex, mech.get()))
         {
             LogCooperativeCampaignDiagnostic(std::format(
@@ -563,8 +563,8 @@ auto MCLogistics::ReorderVehicles() const -> void
                                         { return other->CurTonnage >= vehicle.CurTonnage; });
         });
     // Co-op: the same order on every peer, as for the mechs. An assigned vehicle goes to the front of the force list, so
-    // each peer's order followed the order it happened to assign them in (run S: the host's three vehicles and the
-    // guests' were reversed, and a refit or repair named by position could reach another vehicle).
+    // each peer's order followed the order it happened to assign them in (the host's vehicles and the guests' could be
+    // reversed, and a refit or repair named by position could reach another vehicle).
     if (cooperative)
     {
         SortCooperativeByID(ForceVehicleList->Vehicles);

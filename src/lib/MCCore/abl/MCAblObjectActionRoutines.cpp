@@ -676,9 +676,7 @@ auto ExecHbIsCaptured(MCAblRuntime& abl) -> MCAblTypeId
         // Co-op: a mission script's number names the mission's own unit (the Clan's or the allies'), not a unit of the
         // player who now holds that commander. MIS0301 asks isCaptured(910) about the Clan's Mobile HQ (commander 1,
         // group 1, member 2); with a second player in the game commander 1 is theirs, the HQ at commander 4's 2062
-        // was passed over as "not the same team", and the reveal the capture earns never ran (host log, session of
-        // 2026-11-15/16: legacy_lookup input_part=910 ... candidate_slots=commander4:team-1:part2062 ...
-        // sameTeamfalse;result=unresolved).
+        // was passed over as "not the same team", and the reveal the capture earns never ran.
         bool usedLegacyGroupAlias = false;
         std::shared_ptr<MCBaseObject> object = FindObject(abl, partId, &usedLegacyGroupAlias, true);
 

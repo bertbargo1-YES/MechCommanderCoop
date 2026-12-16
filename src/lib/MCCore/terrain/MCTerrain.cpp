@@ -415,8 +415,8 @@ auto MCTerrain::UpdateAllObjects() const -> void
 namespace
 {
     /// <summary>
-    /// Sets a sight circle in <paramref name="bits"/>. Port diagnostic (co-op; user report of 2026-11-30: "the guest
-    /// could see ~1 tile further than the host"): in a co-op mission, a circle that uncovered ground the players' side
+    /// Sets a sight circle in <paramref name="bits"/>. Port diagnostic (co-op): in a co-op mission, a circle that
+    /// uncovered ground the players' side
     /// had not seen on this machine writes a line. Each machine keeps its own fog from its own copies of the units and
     /// no message carries it, so the host's and a guest's lines for one unit (part, tile, radius) show where the two
     /// differ. <paramref name="level"/> is the elevation level the radius was read for (-1: the radius was given).

@@ -27,7 +27,7 @@ public:
     /// (<c>MCReusableDialog</c>). The box used to share depth 0 with the logistics screens, so anything that raised a
     /// row of the screen while the box was open raised the screen over it: the box was hidden and still held the mouse.
     /// Nothing does that in single player (the box holds the mouse); in a co-op campaign a guest's refit lays the
-    /// host's stock rows out again (host log of 2026-11-30: three boxes lost that way, 22:15:29, 23:40:10, 00:07:51).
+    /// host's stock rows out again.
     /// </summary>
     static constexpr int32_t FrontDepth = 100;
 

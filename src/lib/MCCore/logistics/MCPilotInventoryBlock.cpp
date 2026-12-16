@@ -46,7 +46,7 @@ namespace
     /// <summary>
     /// Port (co-op): the pilot row was picked up or dropped after another player's change had already put the pilot in
     /// a unit (the list on screen was stale, or the change landed while the pilot was in hand). Nothing is shifted or
-    /// assigned; the list is rebuilt and the refusal sounds (in play, 2026-11-20).
+    /// assigned; the list is rebuilt and the refusal sounds.
     /// </summary>
     /// <summary>Port (co-op): whether <paramref name="warrior"/> crews a force mech or vehicle.</summary>
     bool CrewsUnit(const std::shared_ptr<MCLogWarrior>& warrior)
@@ -446,7 +446,7 @@ auto MCPilotInventoryBlock::HandleEvent(MCGuiEvent& event) -> void
             {
                 // Port (co-op): carried pilots are not marked assigned until put down, so another player's change
                 // took this one while it was carried. Assigning it again here shifted every unit's pilot index a
-                // second time (in play, 2026-11-20).
+                // second time.
                 RefuseTakenPilot(*screen, *warrior, "drop");
                 break;
             }

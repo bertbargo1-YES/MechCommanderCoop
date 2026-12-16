@@ -533,9 +533,9 @@ TEST_CASE("vehicle pilots: a pilot crews one unit across mechs and vehicles, and
 
 TEST_CASE("co-op pilots: a pilot already in one mech is refused for a second, whoever asks")
 {
-    // In play (2026-11-20): the guest's request put LYNX in the Mad Cat on the host, and the host's stale pilot list
-    // put LYNX in its own Hunchback 0.8 s later. From then on the host's pilot indexes were off, and picking up a mech's
-    // pilot at an index past the list ended the game.
+    // The guest's request put LYNX in the Mad Cat on the host, and the host's stale pilot list put LYNX in its own
+    // Hunchback 0.8 s later. From then on the host's pilot indexes were off, and picking up a mech's pilot at an index
+    // past the list ended the game.
     MCTestContextScope context;
     context.Context().SetMultiPlayer(std::make_shared<MCMultiPlayer>());
     context.Context().MultiPlayer()->CooperativeCampaign = true;
@@ -1006,7 +1006,7 @@ namespace
 /// the drag (MCMechInventoryBlock: Assigned, ReorderMechs); in a co-op campaign that list is sorted by company id, so it
 /// lands between the deployed mechs, and the drop slots follow their units. The sale took it out by its index and then
 /// reordered, and ReorderMechs remembered each slot's unit from indices one too high behind it: a slot named the next
-/// mech, and the last slot an index past the end (code review). RemoveSoldMech sends it back to the
+/// mech, and the last slot an index past the end. RemoveSoldMech sends it back to the
 /// reserve first, while every index is right.
 /// </summary>
 TEST_CASE("co-op logistics: selling a mech dragged out of the reserve leaves the drop slots on their units")
@@ -1081,7 +1081,7 @@ TEST_CASE("logistics: selling a mech dragged out of the reserve takes it out of 
 }
 
 /// <summary>
-/// The buy/sell box acts on what is true when OK is pressed, not when it opened (code review). In a
+/// The buy/sell box acts on what is true when OK is pressed, not when it opened. In a
 /// co-op campaign a guest's refit or repair bill can land on the host while its box is open: a sale of more spare parts
 /// than are left drove the count below zero, and a purchase the wallet no longer covered took it below zero.
 /// </summary>

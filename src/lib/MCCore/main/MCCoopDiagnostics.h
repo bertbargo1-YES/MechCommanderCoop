@@ -19,8 +19,7 @@ uint32_t CooperativeDiagnosticMission();
 
 /// <summary>
 /// Port diagnostic (co-op Mech Bay): the shared parts stock as "master:count" pairs in master order, the parts with a
-/// count of 0 left out. Night of 2026-11-19/20: a guest's stock held one more of part 143 than the host's for one Mech
-/// Bay visit, and no machine logged the stock changes it made itself or what it held after a load.
+/// count of 0 left out.
 /// </summary>
 inline std::string MCCoopStockList(const std::map<int32_t, int32_t>& counts)
 {
@@ -81,8 +80,7 @@ inline std::string MCCoopStockChanges(const std::map<int32_t, int32_t>& before, 
 /// <summary>
 /// Port diagnostic: a "write this line once" memory that starts afresh with each co-op mission. A sitting plays several
 /// missions in one process and they reuse the same part numbers (the Clan's units start at 2048 in every mission), so a
-/// memory kept for the whole sitting left the second and later missions' logs without these lines (review of
-/// 2026-11-19, finding 4).
+/// memory kept for the whole sitting left the second and later missions' logs without these lines.
 /// </summary>
 template <typename Key> class MCOncePerMission
 {
@@ -132,10 +130,9 @@ private:
 };
 
 /// <summary>
-/// Port diagnostic (co-op, play session of 2026-11-24): the first damage building <paramref name="partId"/>
-/// takes in a mission on this machine, once per part. In the first MIS0504 the host's script saw a barracks damaged
-/// (getobjectdamage above 0) and sounded the general alarm, the guest's never did, and neither log held a hit on any
-/// building at that moment. <paramref name="how"/> names the path: a weapon hit this machine sends on ("hit-sent"), one
+/// Port diagnostic (co-op): the first damage building <paramref name="partId"/> takes in a mission on this machine,
+/// once per part, so a script that reads a building's damage (getobjectdamage) can be checked on every machine.
+/// <paramref name="how"/> names the path: a weapon hit this machine sends on ("hit-sent"), one
 /// it applies without sending (a guest taking the host's hit, "hit"), or a repair bay's spent points ("repair-points",
 /// which no message carries). <paramref name="attackerPart"/> is -1 when nothing fired (burning, a collision).
 /// </summary>

@@ -1716,7 +1716,7 @@ void HandleAppCampaignMoverUpdate(uint32_t fromID, std::span<const uint8_t> msg)
         const uint32_t status = Get<uint32_t>(msg, statusOffset + static_cast<size_t>(i) * 4);
 
         // One entry the host marked skipped, or a slot not filled on this machine, is passed over; the rest of the
-        // packet still applies (it used to be dropped whole: code review).
+        // packet still applies (it used to be dropped whole).
         if (MCIsSkippedCampaignMoverStatus(status) || mover == nullptr || mover->GetPilot() == nullptr)
         {
             static MCOncePerMission<int32_t> loggedSkips;
@@ -2097,8 +2097,7 @@ void HandleAppWeaponHitUpdate(uint32_t fromID, std::span<const uint8_t> msg)
                     pilotBefore != nullptr ? hitMover->GetTotalEffectiveness() : -1.0f,
                     // Where this machine has the unit as the host's hit arrives (the host's line has its own "at"),
                     // and whether this machine shows it: contact 1 is in sight, 2 a sensor blip, 0 nothing; revealed
-                    // is whether its ground has been seen. The host fought two Centurions the guest's screen did not
-                    // show (session of 2026-11-16, MIS0305) and the log could not say where the guest had them.
+                    // is whether its ground has been seen.
                     hitMover->GetPosition().X, hitMover->GetPosition().Y,
                     HomeTeam() != nullptr ? hitMover->GetContactType(HomeTeam()->Id) : -1,
                     hitMover->IsRevealed()));

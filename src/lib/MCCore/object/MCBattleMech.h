@@ -109,8 +109,7 @@ public:
     /// <remarks>
     /// For every mech a guest shows. Another player's mech is driven by the network (<see cref="NetUpdateMovement"/>).
     /// An enemy's is not: the mission gives it AI control on every machine, so a guest moves it with its own copy of
-    /// the AI (<see cref="UpdateMovement"/>), which never looked at the host's body state. In a test session: the
-    /// host sent 41 falls and stand-ups, the guest applied the two of a player's mech and none of the enemy's.
+    /// the AI (<see cref="UpdateMovement"/>), which never looked at the host's body state.
     /// </remarks>
     bool TakeHostFall();
     /// <summary>Plays a critical hit of a network chunk.</summary>
@@ -128,7 +127,7 @@ public:
     /// <summary>Temporary co-op test hook: destroys this mech's cockpit through normal critical-hit handling.</summary>
     bool DestroyCockpitForTesting();
     /// <summary>
-    /// Port (co-op, user decision 2026-11-15): a mech taken as salvage has no working sensor (its pilot was killed in
+    /// Port (co-op): a mech taken as salvage has no working sensor (its pilot was killed in
     /// the head or ejected, and either wrecks the sensors). Destroys the sensor without the hit's sound and sparks and
     /// marks the critical spaces it sits in as hit, so the salvage list does not name it and the salvaged mech's
     /// profile keeps it destroyed.

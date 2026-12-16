@@ -118,7 +118,7 @@ public:
 
     /// <summary>
     /// Whether this machine is in a running co-op campaign session, as its host or as a guest. A guest's logistics
-    /// MAIN MENU button opens the main menu over the session too (user request, 2026-11-14): there a guest reaches the
+    /// MAIN MENU button opens the main menu over the session too: there a guest reaches the
     /// preferences (all but the difficulty, which is the host's) with the controls, returns to the game, or quits;
     /// everything else on the menu is the host's and is greyed out.
     /// </summary>
@@ -273,7 +273,7 @@ public:
 
     /// <summary>
     /// Takes a mech that is being sold out of the company. It sits in the force list for its drag
-    /// (MCMechInventoryBlock). Port fix (co-op, code review): the original takes it out of the
+    /// (MCMechInventoryBlock). Port fix (co-op): the original takes it out of the
     /// force by its index and then reorders, and in a co-op campaign, where the drop slots follow their units,
     /// <see cref="ReorderMechs"/> then remembered each slot's unit from indices one too high behind the sold mech (a
     /// slot named the next mech, the last one an index past the force). There the mech goes back to the reserve first,
@@ -798,8 +798,8 @@ enum class MCLogMenuClick : uint8_t
 };
 
 /// <summary>
-/// Port (co-op): what that click does. The host's menu always opens. A guest that is ready (user, 2026-11-16: "it
-/// should automatically un-ready them") has its READY taken back and the menu opens, so the mission cannot start
+/// Port (co-op): what that click does. The host's menu always opens. A guest that is ready has its READY taken back
+/// and the menu opens, so the mission cannot start
 /// under the menu. Once the host has begun the launch, or within the host's un-ready cooldown after READY, the menu
 /// does not open (the guest would still be ready).
 /// </summary>
@@ -830,7 +830,7 @@ constexpr MCLogMenuClick MCLogMenuClickFor(bool inCooperativeSession, bool isHos
 }
 
 /// <summary>
-/// Port (co-op, user request 2026-11-16): the control a mission-authored mech or ground vehicle gets in a machine's
+/// Port (co-op): the control a mission-authored mech or ground vehicle gets in a machine's
 /// generated scenario. The authored control is 2 (this machine's AI decides), which is right on the host. On a guest
 /// it made the mission's own units (the enemy's, the scripted allies') run their own copy of the AI beside the host's
 /// move chunks; they get 3 (the host decides, the copy replays what the host says), as a guest's copies of the players'
@@ -858,7 +858,7 @@ constexpr bool MCCoopGuestMenuButtonAllowed(bool opensPreferences, bool returnsT
 }
 
 /// <summary>
-/// Port fix (co-op, code review): whether the results' release of mechs whose pilot ejected or died
+/// Port fix (co-op): whether the results' release of mechs whose pilot ejected or died
 /// passes over a force mech with pilot index <paramref name="pilotIndex"/>. A unit with no pilot has a negative index
 /// (-1, or -8 as the mission results write it for a salvaged mech), and the pilot list reads a negative index as its
 /// first pilot. A co-op force often holds pilotless mechs (another player's, or one waiting for a pilot); when the
@@ -880,7 +880,7 @@ constexpr bool MCResultsReleaseSkipsMech(bool cooperativeCampaign, int32_t pilot
 /// The generated scenario copied the mission file up to [Campaign] and wrote the parts, groups and objectives itself;
 /// these blocks come after the groups and were left out. MIS0205's eleven cars were then no train: they had no train
 /// part ids (0x7d000 + train * 100 + car), the script's isDead(512000) to isDead(512010) found nothing, which reads
-/// as dead, and the mission was won 18 ms after it started (session of 2026-11-15 on package 0.2.1.417). The part
+/// as dead, and the mission was won 18 ms after it started. The part
 /// numbers these blocks name are the mission's own, which the generated scenario keeps.
 /// </remarks>
 std::string CooperativeScenarioCarrierBlocks(std::string_view missionFileText);
@@ -895,7 +895,7 @@ std::string CooperativeScenarioCarrierBlocks(std::string_view missionFileText);
 /// slots then held other units, some of them another player's.
 /// </summary>
 /// <remarks>
-/// Session of 2026-11-16, MIS0305 lobby: the host deployed three mechs, then dragged the Hunchback J (index 5) out of
+/// An example: the host deployed three mechs, then dragged the Hunchback J (index 5) out of
 /// the force; its JagerMech's slot (index 8) became the guest's Vulture (index 7). The host counted 60 tons there for
 /// 65, the two screens' drop weights differed, and the host's check before launch found another player's unit in the
 /// host's slot and took everyone's READY back, each time, with nothing said.
@@ -944,20 +944,16 @@ constexpr int32_t MCLogScreenTabAt(int32_t x, int32_t y)
 }
 
 /// <summary>
-/// Port (co-op, user decisions): the paint scheme of a co-op campaign's player 2, the port's deep crimson with navy
-/// (<see cref="MCPortPaintSchemes::CrimsonWithNavy"/>, 120; 2026-11-21: "make player 2's red a deeper shade", chose
-/// "Crimson"), made from the game's red-with-navy 67. Earlier: 67 itself (2026-11-21, "switch orange with red", package
-/// 497); 64, burnt orange with navy (491 to 494); 114, white with navy (428 to 488); 105, navy with white (417, 421).
+/// Port (co-op): the paint scheme of a co-op campaign's player 2, the port's deep crimson with navy
+/// (<see cref="MCPortPaintSchemes::CrimsonWithNavy"/>, 120), made from the game's red-with-navy 67.
 /// gamesys.fit gives the second player scheme 28 (light grey with pale blue). No pilot file names 120 (the game has no
 /// such table); ten "Clan ... (N/R)" pilot files name 67.
 /// </summary>
 inline constexpr int32_t CoopPlayerTwoPaintScheme = 120;
 
 /// <summary>
-/// Port (co-op, user decisions 2026-11-21: "for player 3, could they have a dark forest green, and then player 1's
-/// yellow?", then "invert the gold and green"): the paint scheme of a co-op campaign's player 3, the host's gold with the
-/// port's dark forest green as the second colour (<see cref="MCPortPaintSchemes::GoldWithForestGreen"/>, 119). The
-/// game's schemes have no green. Earlier: gamesys.fit's 17, navy with gold.
+/// Port (co-op): the paint scheme of a co-op campaign's player 3, the host's gold with the port's dark forest green as
+/// the second colour (<see cref="MCPortPaintSchemes::GoldWithForestGreen"/>, 119). The game's schemes have no green.
 /// </summary>
 inline constexpr int32_t CoopPlayerThreePaintScheme = 119;
 
