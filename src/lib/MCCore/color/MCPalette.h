@@ -10,6 +10,23 @@ namespace MCPortPaintSchemes
 {
     /// <summary>The game's paint schemes (fade.tbl and gfade.tbl alike: 151 tables, 32 of them haze).</summary>
     inline constexpr int32_t GameSchemes = 119;
+
+    /// <summary>
+    /// Whether a paint scheme may use palette entry <paramref name="entry"/>: a plain colour that is the same in the
+    /// Gold campaign's palette (hb.pal) and the expansion's (ghb.pal). Left out are the system's colours (0 to 9 and
+    /// 246 to 255); the entries AlphaPal.ini makes see-through lights (the even ones from 96 to 128), which a mirrored
+    /// sprite is blended through (<c>CopySprite</c>); the ones the two palettes hold different colours in (some of 88
+    /// to 159, of which only the odd greens 97 to 111 are let through); and the water's animated ones (216 to 223).
+    /// </summary>
+    constexpr bool IsPaintEntry(uint8_t entry)
+    {
+        const bool system = entry < 10 || entry > 245;
+        const bool sharedGreen = entry >= 97 && entry <= 111 && entry % 2 != 0;
+        const bool lightOrTerrain = entry >= 88 && entry <= 159 && !sharedGreen;
+        const bool water = entry >= 216 && entry <= 223;
+        return !system && !lightOrTerrain && !water;
+    }
+
     /// <summary>
     /// The host's gold as the main colour with dark forest green as the second: the game's scheme 31 (the host's, gold
     /// with navy) with its second colour's nine palette entries (48 to 56) turned to the palette's forest greens
@@ -22,10 +39,12 @@ namespace MCPortPaintSchemes
     inline constexpr int32_t SecondFirstEntry = 48;
     /// <summary>
     /// The palette entries of the forest green for paint entries 48 to 56, darkest first, step for step with scheme
-    /// 31's navy there: #041400, #041400, #081C04, #102D08, #143D0C, #205914, #355D20, #3D6128, #3D6128 (hb.pal's
-    /// terrain greens, 97 to 108).
+    /// 31's navy there: #041400, #041400, #0C2404, #103408, #18450C, #205914, #345D20, #49652C, #49652C (the terrain
+    /// greens both palettes share, the odd entries 97 to 109). The even entries between them are light effects and
+    /// differ in the expansion (<see cref="IsPaintEntry"/>): with them a mirrored sprite shows white, and the expansion
+    /// shows blue.
     /// </summary>
-    inline constexpr std::array<uint8_t, 9> ForestGreenSecond = {97, 97, 98, 100, 102, 105, 107, 108, 108};
+    inline constexpr std::array<uint8_t, 9> ForestGreenSecond = {97, 97, 99, 101, 103, 105, 107, 109, 109};
 
     /// <summary>
     /// A deep crimson as the main colour with navy as the second: the game's scheme 67 (red with navy) with its main
@@ -42,6 +61,10 @@ namespace MCPortPaintSchemes
     /// 216 to 223).
     /// </summary>
     inline constexpr std::array<uint8_t, 8> CrimsonMain = {41, 203, 57, 58, 237, 237, 238, 238};
+
+    static_assert(std::ranges::all_of(ForestGreenSecond, IsPaintEntry) &&
+                      std::ranges::all_of(CrimsonMain, IsPaintEntry),
+                  "a paint scheme's colours must be plain ones that both campaigns' palettes share");
 
     /// <summary>
     /// <paramref name="fadeTables"/> with the port's schemes added after the game's, when they hold exactly the game's

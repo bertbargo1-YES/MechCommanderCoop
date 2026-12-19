@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "MCTest.h"
 #include "TestGame.h"
+#include "color/MCPalette.h"
 #include "lib/MCFile.h"
 #include "vfx/MCVfxFunctions.h"
 
@@ -425,6 +426,47 @@ TEST_CASE("vfx: fastShapeDraw decodes runs, literals and transparency")
     TestWindow e(12, 8, 0x55);
     FastShapeDraw(e.Pane, table, 0, 11, 7, std::nullopt);
     CHECK_EQ(e.At(11, 7), 1);
+}
+
+TEST_CASE("game: the port's paint schemes use no light of AlphaPal.ini and only colours both campaigns' palettes share")
+{
+    if (!MCTestGame::Available())
+    {
+        return;
+    }
+
+    MCTestGame::OpenFastFiles();
+    AlphaGuard guard;
+
+    const auto readPalette = [](std::string_view name)
+    {
+        MCFile file;
+        REQUIRE_EQ(file.Open(name), 0);
+        std::vector<uint8_t> bytes(file.GetLength());
+        file.Read(bytes);
+        REQUIRE(bytes.size() >= 4 + 768);
+        std::array<MCVfxRgb, 256> colors{};
+        std::memcpy(colors.data(), bytes.data() + 4, 768);
+        return colors;
+    };
+    const std::array<MCVfxRgb, 256> gold = readPalette("data\\palette\\hb.pal");
+    const std::array<MCVfxRgb, 256> expansion = readPalette("data\\palette\\ghb.pal");
+    InitAlphaLookup(gold);
+
+    // The rule holds for every entry it allows, so for both schemes' colours (which the header checks against it).
+    for (size_t entry = 0; entry < 256; ++entry)
+    {
+        if (!MCPortPaintSchemes::IsPaintEntry(static_cast<uint8_t>(entry)))
+        {
+            continue;
+        }
+
+        MCTest::Scope scope(std::format("entry {}", entry));
+        CHECK_EQ(SpecialColor[entry], 0);
+        CHECK_EQ(gold[entry].R, expansion[entry].R);
+        CHECK_EQ(gold[entry].G, expansion[entry].G);
+        CHECK_EQ(gold[entry].B, expansion[entry].B);
+    }
 }
 
 TEST_CASE("game: InitAlphaLookup builds the tables from AlphaPal.ini")

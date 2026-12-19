@@ -651,6 +651,31 @@ TEST_CASE("port paint schemes: 119 is the host's 31 with a forest green second, 
 }
 
 /// <summary>
+/// AlphaPal.ini makes some palette entries lights, which a mirrored sprite blends with the ground under it, and the
+/// expansion's palette holds other colours in some: a paint scheme that used either would show white or blue.
+/// </summary>
+TEST_CASE("port paint schemes: no scheme uses a light, a water colour or a colour the expansion's palette changes")
+{
+    for (const int32_t entry : {0, 9, 96, 98, 100, 102, 104, 108, 112, 128, 159, 216, 223, 246, 255})
+    {
+        MCTest::Scope scope(std::format("entry {}", entry));
+        CHECK(!MCPortPaintSchemes::IsPaintEntry(static_cast<uint8_t>(entry)));
+    }
+
+    for (const uint8_t entry : MCPortPaintSchemes::ForestGreenSecond)
+    {
+        MCTest::Scope scope(std::format("green {}", entry));
+        CHECK(MCPortPaintSchemes::IsPaintEntry(entry));
+    }
+
+    for (const uint8_t entry : MCPortPaintSchemes::CrimsonMain)
+    {
+        MCTest::Scope scope(std::format("crimson {}", entry));
+        CHECK(MCPortPaintSchemes::IsPaintEntry(entry));
+    }
+}
+
+/// <summary>
 /// The stall watch writes to the log when the game's thread stops finishing frames: at 2, 5, 10 and 30 seconds, then
 /// once a minute, each once, and never while the game means to wait (a part named "idle...").
 /// </summary>
