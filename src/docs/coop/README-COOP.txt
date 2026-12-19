@@ -38,7 +38,6 @@ This game is basically 30 years old, and I can confirm it will run on pretty muc
 
 !DISCLAIMER!
 I want to say up front that this project has been entirely coded by an AI agent.
-I won't say which agent I used as I am not sponsored by any company. This is a free, fan project for the enjoyment of giant stompy enthusiasts.
 I'm a 40-year-old fan who doesn't have the time to learn all the necessary C++ and write ~20,000 lines of functioning code after working all day and caring for my family.
 For what it's worth, I am personally authoring this readme.
 
